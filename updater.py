@@ -109,6 +109,24 @@ def limpiar_actualizacion_anterior(app_dir: Path, input_fn=input, print_fn=print
         print_fn(f"  ⚠️  No se pudo limpiar la actualización anterior: {exc}")
 
 
+def borrar_descarga_instalada(carpeta: Path) -> None:
+    """Quita el .exe que quedó en la carpeta temporal después de instalarlo.
+
+    Se llama antes de buscar otra versión, cuando no puede haber una descarga en curso.
+    """
+    actual = Path(sys.executable).resolve()
+    try:
+        for archivo in Path(carpeta).glob("*.exe"):
+            if (re.fullmatch(r"MHSync(?:_V[0-9.]+|_Instalar)?\.exe", archivo.name, re.IGNORECASE)
+                    and archivo.resolve() != actual):
+                try:
+                    archivo.unlink()
+                except OSError:
+                    pass  # En uso: se intentará la próxima vez.
+    except OSError:
+        pass
+
+
 def finalizar_instalacion_transitoria(input_fn=input, print_fn=print) -> None:
     """Convierte el nombre temporal del release en MHSync.exe sin pisar un exe activo."""
     if not getattr(sys, "frozen", False):

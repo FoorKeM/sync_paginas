@@ -18,7 +18,7 @@ import zipfile
 from getpass import getpass
 from pathlib import Path
 from datetime import datetime, date
-from app_paths import APP_DIR, USER_DATA_DIR, configure_console_encoding, configure_playwright_browsers, runtime_path
+from app_paths import APP_DIR, RUNTIME_DIR, USER_DATA_DIR, configure_console_encoding, configure_playwright_browsers, runtime_path
 from utils import ErrorAccesoDefontana, ErrorCredenciales, crear_pagina_trabajo, login_tivendo, login_mercadohouse
 from trabajo_lock import bot_exclusivo, trabajo_exclusivo
 import telegram_bot
@@ -1523,6 +1523,7 @@ async def menu_principal():
         _borrar_sesion_antigua()
         if _tiene_updater:
             updater.limpiar_actualizacion_anterior(APP_DIR)
+            updater.borrar_descarga_instalada(RUNTIME_DIR)
         verificar_actualizacion()
     await configurar_credenciales_iniciales()
     while True:

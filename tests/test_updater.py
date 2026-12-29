@@ -1,5 +1,6 @@
 import json
 import os
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 from pathlib import Path
@@ -207,6 +208,35 @@ class AplicarActualizacionTests(unittest.TestCase):
             self.assertIn('start "" /D', batch)
             self.assertIn('IMAGENAME eq MHSync.exe', batch)
             self.assertNotIn('IMAGENAME eq MHSync_Instalar.exe', batch)
+
+
+class DescargaInstaladaTests(unittest.TestCase):
+    def _carpeta(self, tmp):
+        for nombre in ("MHSync.exe", "MHSync_V1.9.20.exe", "Otro.exe",
+                       "log_sync.txt", "excel_programado.txt"):
+            (Path(tmp) / nombre).write_bytes(b"x")
+        return Path(tmp)
+
+    def test_removes_downloaded_exe_and_keeps_everything_else(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            carpeta = self._carpeta(tmp)
+            updater.borrar_descarga_instalada(carpeta)
+            self.assertEqual(sorted(p.name for p in carpeta.iterdir()),
+                             ["Otro.exe", "excel_programado.txt", "log_sync.txt"])
+
+    def test_never_removes_the_running_program(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            carpeta = self._carpeta(tmp)
+            with patch.object(updater.sys, "executable", str(carpeta / "MHSync.exe")):
+                updater.borrar_descarga_instalada(carpeta)
+            self.assertTrue((carpeta / "MHSync.exe").exists())
+
+    def test_locked_or_missing_download_does_not_stop_startup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            carpeta = self._carpeta(tmp)
+            with patch.object(Path, "unlink", side_effect=PermissionError("en uso")):
+                updater.borrar_descarga_instalada(carpeta)
+            updater.borrar_descarga_instalada(carpeta / "no_existe")
 
 
 class LimpiezaActualizacionTests(unittest.TestCase):
