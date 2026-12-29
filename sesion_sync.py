@@ -136,7 +136,7 @@ class SesionDefontana:
     async def abrir(self):
         correo, clave = credenciales.TIVENDO_EMAIL, credenciales.TIVENDO_PASSWORD
         self.browser, self.context, self.page = await crear_pagina_trabajo(
-            self.playwright, carpeta_descarga=str(self.carpeta), incognito=True)
+            self.playwright, carpeta_descarga=str(self.carpeta))
         with self.medidor.etapa("Login Tivendo"):
             await login_tivendo(self.page, correo, clave, self.log)
         with self.medidor.etapa("Verificar empresa"):
@@ -186,7 +186,7 @@ class SesionMercadohouse:
         self.browser = self.page = None
 
     async def abrir(self):
-        self.browser, _, self.page = await crear_pagina_trabajo(self.playwright, incognito=True)
+        self.browser, _, self.page = await crear_pagina_trabajo(self.playwright)
         with self.medidor.etapa("Login Mercadohouse"):
             await login_mercadohouse(
                 self.page, credenciales.MH_EMAIL, credenciales.MH_PASSWORD, self.log)

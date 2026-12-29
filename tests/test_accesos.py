@@ -97,7 +97,6 @@ class CredentialFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_sync_retries_after_password_correction(self):
         run = AsyncMock(side_effect=[ErrorCredenciales("Tivendo"), None])
         with patch.object(menu, "corregir_contrasena", new_callable=AsyncMock, return_value=True), \
-             patch.object(menu, "borrar_sesion_guardada"), \
              patch("sys.argv", ["MHSync.exe"]):
             self.assertTrue(await menu.ejecutar_con_reintentos("Sync Packs", lambda: True, run))
         self.assertEqual(run.await_count, 2)
@@ -127,21 +126,18 @@ class PortalDefontanaTests(unittest.IsolatedAsyncioTestCase):
         async def redirect(_predicate, **_kwargs):
             page.url = "https://portal.defontana.com/dashboard"
         page.wait_for_url.side_effect = redirect
-        with patch("utils.esperar_carga_ligera", new_callable=AsyncMock), \
-             patch("utils.guardar_sesion_contexto", new_callable=AsyncMock) as save:
+        with patch("utils.esperar_carga_ligera", new_callable=AsyncMock):
             await login_tivendo(page, "test@example.com", "dummy-key", lambda _: None)
         page.goto.assert_awaited_once_with("https://portal.defontana.com/login", timeout=30000)
         page.get_by_role.assert_called_once_with("button", name="Confirmar", exact=True)
         self.assertEqual(page.locator.return_value.first.fill.await_args.args, ("test@example.com",))
-        save.assert_awaited_once()
 
     async def test_existing_session_does_not_submit_credentials(self):
         page = self._page()
         async def goto(_url, **_kwargs):
             page.url = "https://portal.defontana.com/dashboard"
         page.goto.side_effect = goto
-        with patch("utils.esperar_carga_ligera", new_callable=AsyncMock), \
-             patch("utils.guardar_sesion_contexto", new_callable=AsyncMock):
+        with patch("utils.esperar_carga_ligera", new_callable=AsyncMock):
             await login_tivendo(page, "test@example.com", "dummy-key", lambda _: None)
         page.get_by_role.assert_not_called()
 
@@ -156,10 +152,8 @@ class PortalDefontanaTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unconfirmed_login_is_not_retried_by_menu(self):
         run = AsyncMock(side_effect=ErrorAccesoDefontana("Sin panel confirmado"))
-        with patch.object(menu, "borrar_sesion_guardada") as clear:
-            self.assertFalse(await menu.ejecutar_con_reintentos("Sync Precios", lambda: True, run))
+        self.assertFalse(await menu.ejecutar_con_reintentos("Sync Precios", lambda: True, run))
         self.assertEqual(run.await_count, 1)
-        clear.assert_not_called()
 
 
 if __name__ == "__main__":

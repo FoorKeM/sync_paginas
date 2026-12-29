@@ -6,7 +6,6 @@ import asyncio
 import json
 import os
 import re
-import sys
 import time
 import unicodedata
 import uuid
@@ -14,13 +13,10 @@ import zipfile
 from pathlib import Path
 from datetime import datetime
 from urllib.parse import urljoin, urlsplit
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError
-from app_paths import DATA_DIR, DIAG_DIR
+from app_paths import DIAG_DIR
 
 
 EMPRESA_CORRECTA = "MERCADO HOUSE"
-SESSION_STATE_FILE = DATA_DIR / "browser_session.json"
-MODO_LIMPIO_ENV = "MERCADOHOUSE_SYNC_LIMPIO"
 
 # ── Rotación de logs ──────────────────────────────────────────────────────────
 _MAX_LOG_BYTES = 512 * 1024  # 512 KB
@@ -55,52 +51,6 @@ def crear_logger(log_path: Path):
 
     log.solo_archivo = solo_archivo
     return log
-
-
-def limpiar_carpeta_archivos(carpeta: str) -> int:
-    """Borra archivos directos de una carpeta, sin fallar si alguno esta bloqueado."""
-    carpeta_path = Path(carpeta)
-    if not carpeta_path.exists():
-        return 0
-    borrados = 0
-    for archivo in carpeta_path.iterdir():
-        if archivo.is_file():
-            try:
-                archivo.unlink()
-                borrados += 1
-            except Exception:
-                pass
-    return borrados
-
-
-def borrar_sesion_guardada(log_fn=None) -> bool:
-    """Borra cookies/sesion guardada para partir limpio en el siguiente intento."""
-    if SESSION_STATE_FILE.exists():
-        try:
-            SESSION_STATE_FILE.unlink()
-            if log_fn:
-                log_fn("Sesion guardada borrada.")
-            return True
-        except Exception as exc:
-            if log_fn:
-                log_fn(f"No se pudo borrar la sesion guardada: {exc}")
-    return False
-
-
-def usar_modo_limpio() -> bool:
-    """Indica si el intento actual debe ignorar cookies/cache guardada."""
-    return os.environ.get(MODO_LIMPIO_ENV) == "1"
-
-
-async def guardar_sesion_contexto(context, log_fn=None) -> None:
-    """Guarda cookies/localStorage del contexto actual para acelerar futuros logins."""
-    try:
-        await context.storage_state(path=str(SESSION_STATE_FILE))
-        if log_fn:
-            log_fn("Sesion guardada actualizada.")
-    except Exception as exc:
-        if log_fn:
-            log_fn(f"No se pudo guardar la sesion: {exc}")
 
 
 class MedidorEtapas:
@@ -273,38 +223,17 @@ async def crear_pagina_trabajo(
     p,
     mostrar_navegador=False,
     carpeta_descarga=None,
-    incognito=False,
     accept_downloads=True,
     bypass_csp=True,
-    usar_sesion_guardada=False,
 ):
     """Abre browser/context/page con las opciones comunes de los sincronizadores."""
-    incognito = incognito or usar_modo_limpio()
-    args = []
-    if incognito:
-        args.append("--incognito")
     browser = await launch_chromium(
         p,
         headless=not mostrar_navegador,
         downloads_path=carpeta_descarga,
-        args=args or None,
+        args=["--incognito"],
     )
-    context_kwargs = {
-        "accept_downloads": accept_downloads,
-        "bypass_csp": bypass_csp,
-    }
-    sesion_usada = not incognito and usar_sesion_guardada and SESSION_STATE_FILE.exists()
-    if sesion_usada:
-        context_kwargs["storage_state"] = str(SESSION_STATE_FILE)
-    try:
-        context = await browser.new_context(**context_kwargs)
-    except Exception:
-        if sesion_usada:
-            borrar_sesion_guardada()
-            context_kwargs.pop("storage_state", None)
-            context = await browser.new_context(**context_kwargs)
-        else:
-            raise
+    context = await browser.new_context(accept_downloads=accept_downloads, bypass_csp=bypass_csp)
     page = await context.new_page()
     return browser, context, page
 
@@ -340,20 +269,6 @@ async def esperar_carga_ligera(page, timeout: int = 15000) -> None:
         await page.wait_for_load_state("domcontentloaded", timeout=timeout)
     except Exception:
         pass
-
-
-async def click_y_capturar_pagina(context, page, locator, timeout: int = 3500):
-    """Click que puede abrir pestana nueva; si no, devuelve la misma pagina."""
-    accion = locator if callable(locator) else locator.click
-    try:
-        async with context.expect_page(timeout=timeout) as page_info:
-            await reintentar_accion("click que abre modulo", accion)
-        nueva = await page_info.value
-        await esperar_carga_ligera(nueva)
-        return nueva, True
-    except PlaywrightTimeoutError:
-        await esperar_carga_ligera(page)
-        return page, False
 
 
 async def click_tarjeta_defontana(page, nombre: str) -> None:
@@ -801,7 +716,6 @@ async def login_tivendo(page, email: str, password: str, log_fn) -> None:
     await esperar_carga_ligera(page)
     if _es_panel_defontana(page.url):
         log_fn("Sesión Defontana reutilizada")
-        await guardar_sesion_contexto(page.context, log_fn)
         return
     destino = urlsplit(page.url)
     if destino.hostname != "portal.defontana.com" or destino.path.rstrip("/") != "/login":
@@ -811,7 +725,6 @@ async def login_tivendo(page, email: str, password: str, log_fn) -> None:
     except Exception as error:
         if _es_panel_defontana(page.url):
             log_fn("Sesión Defontana reutilizada")
-            await guardar_sesion_contexto(page.context, log_fn)
             return
         raise ErrorAccesoDefontana("El portal Defontana no mostró el formulario de acceso") from error
     log_fn("Ingresando credenciales en el portal Defontana...")
@@ -828,7 +741,6 @@ async def login_tivendo(page, email: str, password: str, log_fn) -> None:
         if await _contrasena_rechazada(page):
             raise ErrorCredenciales("Tivendo")
         raise ErrorAccesoDefontana("El portal Defontana no confirmó el acceso; no se reintentará automáticamente")
-    await guardar_sesion_contexto(page.context, log_fn)
     log_fn("✓ Acceso al portal Defontana comprobado")
 
 
@@ -842,7 +754,6 @@ async def login_mercadohouse(page, email: str, password: str, log_fn) -> None:
         await esperar_carga_ligera(page)
         if "login" not in page.url.lower():
             log_fn("Sesion Mercadohouse reutilizada")
-            await guardar_sesion_contexto(page.context, log_fn)
             return
         await page.wait_for_selector("input", state="visible", timeout=15000)
     log_fn("Ingresando credenciales Mercadohouse...")
@@ -880,7 +791,6 @@ async def login_mercadohouse(page, email: str, password: str, log_fn) -> None:
             resumen = ""
         detalle = f": {resumen}" if resumen else ""
         raise Exception(f"Login Mercadohouse fallido{detalle}")
-    await guardar_sesion_contexto(page.context, log_fn)
     log_fn("✓ Login Mercadohouse exitoso")
 
 

@@ -1,3 +1,5 @@
+import tempfile
+from pathlib import Path
 import unittest
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
@@ -68,7 +70,7 @@ class ConfiguracionMenuTests(unittest.TestCase):
 
 class ConfiguracionDispatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_settings_and_telegram_boxes_match_main_menu_width(self):
-        for mostrar, salir in ((menu.menu_configuracion, "5"),
+        for mostrar, salir in ((menu.menu_configuracion, "4"),
                                (menu.menu_telegram, "8")):
             salida = StringIO()
             with patch.object(menu, "clear"), \
@@ -85,16 +87,24 @@ class ConfiguracionDispatchTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(menu, "clear"), patch.object(menu, "titulo"), \
              patch.object(menu, "seleccionar_sucursal") as sucursal, \
              patch.object(menu, "editar_credenciales") as credenciales, \
-             patch.object(menu, "borrar_sesion_guardada", return_value=True) as borrar, \
              patch.object(menu, "menu_telegram", new_callable=AsyncMock) as telegram, \
-             patch("builtins.input", side_effect=["1", "2", "3", "", "4", "5"]), \
+             patch("builtins.input", side_effect=["1", "2", "3", "4"]), \
              redirect_stdout(salida):
             await menu.menu_configuracion()
         sucursal.assert_called_once()
         credenciales.assert_called_once()
-        borrar.assert_called_once()
         telegram.assert_awaited_once()
-        self.assertIn("5. Volver al menú principal", salida.getvalue())
+        self.assertIn("4. Volver al menú principal", salida.getvalue())
+
+
+class SesionAntiguaTests(unittest.TestCase):
+    def test_removes_only_the_cookies_left_by_old_versions(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(menu, "USER_DATA_DIR", Path(tmp)):
+            (Path(tmp) / "browser_session.json").write_text("{}", encoding="utf-8")
+            (Path(tmp) / "credenciales.json").write_text("{}", encoding="utf-8")
+            menu._borrar_sesion_antigua()
+            menu._borrar_sesion_antigua()  # Sin archivo tampoco falla.
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ["credenciales.json"])
 
 
 class PrincipalDispatchTests(unittest.IsolatedAsyncioTestCase):

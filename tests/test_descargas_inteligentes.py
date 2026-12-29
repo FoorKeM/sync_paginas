@@ -1,4 +1,3 @@
-import asyncio
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -267,7 +266,6 @@ class ReintentoTests(unittest.IsolatedAsyncioTestCase):
         output = StringIO()
         run = AsyncMock(side_effect=[utils.ErrorEtapaFuente("Artículos", "Descargar", "sin archivo"), None])
         with patch.object(menu.asyncio, "sleep", new_callable=AsyncMock), \
-             patch.object(menu, "borrar_sesion_guardada"), \
              redirect_stdout(output):
             ok = await menu.ejecutar_con_reintentos("Sync Artículos", lambda: True, run)
         self.assertTrue(ok)

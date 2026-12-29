@@ -370,14 +370,12 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(menu, "trabajo_exclusivo", libre), \
              patch.object(menu, "verificar_credencial", new_callable=AsyncMock) as verificar, \
              patch("credenciales.cargar_credenciales", return_value=anteriores), \
-             patch.object(menu, "_guardar_credenciales") as guardar, \
-             patch.object(menu, "borrar_sesion_guardada") as borrar:
+             patch.object(menu, "_guardar_credenciales") as guardar:
             ok, _ = await menu.actualizar_credenciales_desde_bot(
                 "Mercadohouse", "nuevo@mh.cl", "nueva-clave")
         self.assertTrue(ok)
         verificar.assert_awaited_once_with("Mercadohouse", "nuevo@mh.cl", "nueva-clave")
         guardar.assert_called_once_with("old@tv.cl", "old-tv", "nuevo@mh.cl", "nueva-clave")
-        borrar.assert_called_once()
 
     async def test_telegram_sync_todo_uses_semantic_command_after_menu_reorder(self):
         self.assertEqual(telegram_bot.COMMANDS["todo"][1], "todo")

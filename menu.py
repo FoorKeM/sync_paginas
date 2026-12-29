@@ -19,7 +19,7 @@ from getpass import getpass
 from pathlib import Path
 from datetime import datetime, date
 from app_paths import APP_DIR, USER_DATA_DIR, configure_console_encoding, configure_playwright_browsers, runtime_path
-from utils import MODO_LIMPIO_ENV, ErrorAccesoDefontana, ErrorCredenciales, borrar_sesion_guardada, crear_pagina_trabajo, login_tivendo, login_mercadohouse
+from utils import ErrorAccesoDefontana, ErrorCredenciales, crear_pagina_trabajo, login_tivendo, login_mercadohouse
 from trabajo_lock import bot_exclusivo, trabajo_exclusivo
 import telegram_bot
 
@@ -481,7 +481,6 @@ async def ejecutar_con_reintentos(nombre, fn_check, fn_run, permitir_correccion=
         _fuente_cancelada = True
         if tarea:
             tarea.uncancel()
-        os.environ.pop(MODO_LIMPIO_ENV, None)
         _ultimo_error_fuente = "Cancelado"
         print(f"  ⏹️  {nombre} cancelado. Los pasos ya completados se conservan.")
         if _resultados_operacion is not None:
@@ -502,7 +501,6 @@ async def _ejecutar_con_reintentos_impl(nombre, fn_check, fn_run, permitir_corre
         return False
 
     for intento in range(1, MAX_REINTENTOS + 1):
-        os.environ[MODO_LIMPIO_ENV] = "1" if intento > 1 else "0"
         if intento == 1:
             telegram_bot.actualizar_etapa(nombre, "Iniciando")
         if intento > 1:
@@ -510,13 +508,10 @@ async def _ejecutar_con_reintentos_impl(nombre, fn_check, fn_run, permitir_corre
                 nombre, f"Reintentando ({intento}/{MAX_REINTENTOS}); espera de {ESPERA_REINTENTO}s"
             )
             print(f"\n  🔄  Reintentando {nombre}... (intento {intento}/{MAX_REINTENTOS})")
-            print("      Borrando sesion guardada para entrar limpio...")
-            borrar_sesion_guardada()
             print(f"      Esperando {ESPERA_REINTENTO}s antes de reintentar...")
             await asyncio.sleep(ESPERA_REINTENTO)
         try:
             await fn_run()
-            os.environ.pop(MODO_LIMPIO_ENV, None)
             return True
         except asyncio.CancelledError:
             global _fuente_cancelada
@@ -524,13 +519,11 @@ async def _ejecutar_con_reintentos_impl(nombre, fn_check, fn_run, permitir_corre
             tarea = asyncio.current_task()
             if tarea:
                 tarea.uncancel()
-            os.environ.pop(MODO_LIMPIO_ENV, None)
             print(f"  ⏹️  {nombre} cancelado. Los pasos ya completados se conservan.")
             _ultimo_error_fuente = "Cancelado"
             return False
         except ErrorCredenciales as error:
             _ultimo_error_fuente = f"Contraseña rechazada por {error.servicio}"
-            os.environ.pop(MODO_LIMPIO_ENV, None)
             if not permitir_correccion:
                 print(f"  ❌  {nombre}: {error.servicio} volvió a rechazar la contraseña.")
                 return False
@@ -538,23 +531,19 @@ async def _ejecutar_con_reintentos_impl(nombre, fn_check, fn_run, permitir_corre
                 print(f"  ❌  {nombre}: contraseña incorrecta de {error.servicio}. Abre MHSync para cambiarla.")
                 return False
             if await corregir_contrasena(error.servicio):
-                borrar_sesion_guardada()
                 return await _ejecutar_con_reintentos_impl(nombre, fn_check, fn_run, permitir_correccion=False)
             return False
         except ErrorAccesoDefontana as error:
             _ultimo_error_fuente = str(error)
-            os.environ.pop(MODO_LIMPIO_ENV, None)
             print(f"  ❌  {nombre}: {error}")
             return False
         except SystemExit as e:
             _ultimo_error_fuente = f"Error del proceso (código {e.code})"
             codigo = int(str(e))
             if codigo == 0:
-                os.environ.pop(MODO_LIMPIO_ENV, None)
                 return True
             if _tiene_upload and codigo == upload_precios.CODIGO_SALIDA_FORMATO_INVALIDO:
                 print(f"  ❌  {nombre}: el archivo de precios no tiene el formato correcto. No se reintentará.")
-                os.environ.pop(MODO_LIMPIO_ENV, None)
                 return False
             if intento < MAX_REINTENTOS:
                 print(f"  ⚠️  {nombre}: falló. Reintentando… intento {intento + 1} de {MAX_REINTENTOS}.")
@@ -567,7 +556,6 @@ async def _ejecutar_con_reintentos_impl(nombre, fn_check, fn_run, permitir_corre
                 print(f"  🔄  {nombre}: falló. Reintentando… intento {intento + 1} de {MAX_REINTENTOS}.")
             else:
                 print(f"  ❌  Falló después de {MAX_REINTENTOS} intentos: {ex}")
-    os.environ.pop(MODO_LIMPIO_ENV, None)
     return False
 
 
@@ -749,7 +737,6 @@ async def run_stock_negativo(permitir_correccion=True, confirmar_fn=None):
             confirmar_fn=confirmar_fn or _confirmar_ajuste_stock_negativo)
     except ErrorCredenciales as error:
         if permitir_correccion and await corregir_contrasena(error.servicio):
-            borrar_sesion_guardada()
             return await run_stock_negativo(permitir_correccion=False,
                                            confirmar_fn=confirmar_fn)
         return False
@@ -1330,7 +1317,7 @@ def leer_contrasena(prompt):
 async def verificar_credencial(servicio, correo, clave):
     from playwright.async_api import async_playwright
     async with async_playwright() as p:
-        browser, _, page = await crear_pagina_trabajo(p, incognito=True)
+        browser, _, page = await crear_pagina_trabajo(p)
         try:
             if servicio == "Tivendo":
                 await login_tivendo(page, correo, clave, lambda _: None)
@@ -1506,32 +1493,34 @@ async def menu_configuracion():
         borde_menu()
         caja_menu("  1. Cambiar sucursal activa")
         caja_menu("  2. Editar credenciales (correos y claves)")
-        caja_menu("  3. Borrar sesión guardada")
         separador_menu()
-        caja_menu("  4. Telegram")
-        caja_menu("  5. Volver al menú principal")
+        caja_menu("  3. Telegram")
+        caja_menu("  4. Volver al menú principal")
         borde_menu("╚", "╝")
-        op = input("  Elige una opción (1-5): ").strip()
+        op = input("  Elige una opción (1-4): ").strip()
         if op == "1":
             seleccionar_sucursal()
         elif op == "2":
             editar_credenciales()
         elif op == "3":
-            if borrar_sesion_guardada():
-                print("\n  Sesión guardada borrada. El próximo intento entrará limpio.\n")
-            else:
-                print("\n  No había sesión guardada para borrar.\n")
-            input("  Presiona ENTER para volver a Configuración...")
-        elif op == "4":
             await menu_telegram()
-        elif op == "5":
+        elif op == "4":
             return
         else:
             print("  Opción no válida.")
 
 
+def _borrar_sesion_antigua():
+    """Quita las cookies que guardaban las versiones anteriores a v1.9.83; ya nadie las usa."""
+    try:
+        (USER_DATA_DIR / "browser_session.json").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 async def menu_principal():
     if getattr(sys, "frozen", False):
+        _borrar_sesion_antigua()
         if _tiene_updater:
             updater.limpiar_actualizacion_anterior(APP_DIR)
         verificar_actualizacion()
@@ -1831,7 +1820,6 @@ async def actualizar_credenciales_desde_bot(servicio, correo, clave):
         try:
             _guardar_credenciales(datos["TIVENDO_EMAIL"], datos["TIVENDO_PASSWORD"],
                                   datos["MH_EMAIL"], datos["MH_PASSWORD"])
-            borrar_sesion_guardada()
         except Exception:
             return False, "Se comprobó el acceso, pero no se pudieron guardar las credenciales."
         return True, f"Acceso a {servicio} comprobado y guardado en este PC."

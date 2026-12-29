@@ -40,9 +40,7 @@ from urllib.parse import urlsplit
 
 from app_paths import AJUSTE_DIR, DESCARGA_DIR, runtime_path, configure_playwright_browsers
 configure_playwright_browsers()
-from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.worksheet.table import Table, TableStyleInfo
+from openpyxl import load_workbook
 from playwright.async_api import async_playwright
 
 import config as _cfg
@@ -375,7 +373,7 @@ async def preparar():
     bodega = suc["tivendo_bodega"]
     async with async_playwright() as p:
         browser, context, page = await crear_pagina_trabajo(
-            p, mostrar_navegador=MOSTRAR_NAVEGADOR, carpeta_descarga=str(DESCARGA_DIR), incognito=True,
+            p, mostrar_navegador=MOSTRAR_NAVEGADOR, carpeta_descarga=str(DESCARGA_DIR),
         )
         active_page = page
         try:
@@ -606,7 +604,7 @@ async def aplicar(items: list[AdjustmentItem], simular: bool = False) -> Path:
     zona_stock = suc["tivendo_zona_stock"]
 
     async with async_playwright() as p:
-        browser, context, page = await crear_pagina_trabajo(p, mostrar_navegador=MOSTRAR_NAVEGADOR, incognito=True)
+        browser, context, page = await crear_pagina_trabajo(p, mostrar_navegador=MOSTRAR_NAVEGADOR)
         active_page = page
         resultados = []
         try:
@@ -712,132 +710,6 @@ def limpiar_descargas(result_path: Path) -> list[str]:
             + "\n- ".join(errores)
         )
     return borrados
-
-
-# ============================================================
-#  Informe Excel final
-# ============================================================
-
-INFORME_HEADERS = (
-    "Fecha ajuste",
-    "Bodega",
-    "CodArticulo",
-    "Descripcion Articulo",
-    "Codigo barra interno",
-    "Stock negativo",
-    "Cantidad ajustada",
-)
-
-
-def _numero(value: str):
-    decimal = Decimal(str(value).strip().replace(",", "."))
-    if decimal == decimal.to_integral():
-        return int(decimal)
-    return float(decimal)
-
-
-def _nombre_informe_por_defecto() -> str:
-    return f"Informe_Stock_Negativo_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
-
-
-def crear_informe(result_path: Path, items: list[AdjustmentItem], destino: Path) -> Path:
-    payload = json.loads(result_path.read_text(encoding="utf-8"))
-    descripciones = {item.codigo: item.descripcion for item in items}
-    filas = []
-
-    for articulo in payload.get("articulos", []):
-        if articulo.get("estado") != "cargado":
-            continue
-        stock = Decimal(str(articulo["stock_actual"]).strip().replace(",", "."))
-        cantidad = Decimal(str(articulo["cantidad"]).strip().replace(",", "."))
-        if stock >= 0 or cantidad <= 0:
-            continue
-        codigo = str(articulo["codigo"]).strip()
-        if not codigo.upper().startswith("A"):
-            continue
-        filas.append([
-            payload["fecha"],
-            payload["bodega"],
-            codigo,
-            descripciones.get(codigo, ""),
-            str(articulo["codigo_barra"]).strip(),
-            _numero(str(stock)),
-            _numero(str(cantidad)),
-        ])
-
-    if not filas:
-        raise RuntimeError("No hay articulos negativos ajustados para el informe.")
-
-    destino = destino.with_suffix(".xlsx")
-    destino.parent.mkdir(parents=True, exist_ok=True)
-
-    workbook = Workbook()
-    hoja = workbook.active
-    hoja.title = "Stock negativo"
-    hoja.append(INFORME_HEADERS)
-    for fila in filas:
-        hoja.append(fila)
-
-    encabezado = hoja[1]
-    for celda in encabezado:
-        celda.fill = PatternFill("solid", fgColor="1F4E78")
-        celda.font = Font(color="FFFFFF", bold=True)
-        celda.alignment = Alignment(horizontal="center", vertical="center")
-
-    for celda in hoja["E"][1:]:
-        celda.number_format = "@"
-    for fila in hoja.iter_rows(min_row=2, min_col=6, max_col=7):
-        for celda in fila:
-            celda.number_format = "0.########"
-
-    anchos = {"A": 22, "B": 20, "C": 16, "D": 55, "E": 24, "F": 16, "G": 18}
-    for columna, ancho in anchos.items():
-        hoja.column_dimensions[columna].width = ancho
-
-    hoja.freeze_panes = "A2"
-    tabla = Table(displayName="AjustesStockNegativo", ref=f"A1:G{hoja.max_row}")
-    tabla.tableStyleInfo = TableStyleInfo(
-        name="TableStyleMedium2", showFirstColumn=False, showLastColumn=False,
-        showRowStripes=True, showColumnStripes=False,
-    )
-    hoja.add_table(tabla)
-    workbook.save(destino)
-    workbook.close()
-
-    verificacion = load_workbook(destino, read_only=True, data_only=True)
-    try:
-        if verificacion.active.max_row != len(filas) + 1:
-            raise RuntimeError("El informe Excel no contiene todas las filas esperadas.")
-    finally:
-        verificacion.close()
-    return destino
-
-
-def elegir_destino_informe() -> Path | None:
-    import tkinter as tk
-    from tkinter import filedialog
-    root = tk.Tk()
-    root.withdraw()
-    root.wm_attributes("-topmost", True)
-    try:
-        seleccionado = filedialog.asksaveasfilename(
-            parent=root,
-            title="Guardar informe de stock negativo",
-            defaultextension=".xlsx",
-            initialfile=_nombre_informe_por_defecto(),
-            filetypes=[("Libro de Excel", "*.xlsx")],
-        )
-    finally:
-        root.destroy()
-    return Path(seleccionado) if seleccionado else None
-
-
-def guardar_informe_interactivo(result_path: Path, items: list[AdjustmentItem]) -> Path:
-    destino = elegir_destino_informe()
-    if destino is None:
-        destino = AJUSTE_DIR / _nombre_informe_por_defecto()
-        log(f"No se eligio una carpeta para el informe. Se guardara en: {destino}")
-    return crear_informe(result_path, items, destino)
 
 
 # ============================================================

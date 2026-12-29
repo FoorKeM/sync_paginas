@@ -156,7 +156,6 @@ class MenuSincronizarTests(SesionBase):
 
     async def _ejecutar(self, funcion):
         with patch.object(menu, "ESPERA_REINTENTO", 0), \
-             patch.object(menu, "borrar_sesion_guardada"), \
              patch.object(menu, "_resultados_operacion", []) as resultados, \
              redirect_stdout(StringIO()):
             return await funcion(), list(resultados)

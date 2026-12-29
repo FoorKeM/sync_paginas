@@ -130,8 +130,6 @@ async def main():
     sucursal = {"key": "LIBERTADOR", **sync_precios._cfg.SUCURSALES["LIBERTADOR"]}
     accesos = dict(TIVENDO_EMAIL="prueba@example.com", TIVENDO_PASSWORD="prueba",
                    MH_EMAIL="prueba@example.com", MH_PASSWORD="prueba")
-    async def sin_guardar(*_args):
-        pass
     fuentes = [modulo.FUENTE for modulo in (sync_articulos, sync_packs, sync_precios)]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         for fuente in fuentes:
@@ -140,7 +138,6 @@ async def main():
         with patch.object(sesion_sync, "crear_pagina_trabajo", pagina_aislada), \
              patch.object(sesion_sync, "DESCARGA_DIR", Path(tmp) / "downloads"), \
              patch.object(utils, "DIAG_DIR", Path(tmp)), \
-             patch.object(utils, "guardar_sesion_contexto", sin_guardar), \
              patch.object(sync_precios._cfg, "sucursal_activa", lambda: sucursal), \
              patch.multiple(credenciales, **accesos):
             inicio = time.monotonic()

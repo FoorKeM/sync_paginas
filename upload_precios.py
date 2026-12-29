@@ -27,7 +27,6 @@ from utils import (
     ErrorCredenciales,
     asegurar_empresa_mercadohouse,
     asegurar_punto_ventas_abierto,
-    click_y_capturar_pagina,
     crear_logger,
     crear_pagina_trabajo,
     esperar_carga_ligera,
@@ -666,7 +665,6 @@ async def subir_precios():
         browser, context, page = await crear_pagina_trabajo(
             p,
             mostrar_navegador=MOSTRAR_NAVEGADOR,
-            incognito=True,
             accept_downloads=False,
             bypass_csp=False,
         )

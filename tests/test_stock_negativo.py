@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from openpyxl import Workbook, load_workbook
+from openpyxl import Workbook
 
 import stock_negativo
 
@@ -20,25 +20,23 @@ class AjusteSinExcelTests(unittest.IsolatedAsyncioTestCase):
                               return_value=(None, None, None, [item], [])), \
                  patch.object(stock_negativo, "aplicar", new_callable=AsyncMock,
                               return_value=resultado) as aplicar, \
-                 patch.object(stock_negativo, "guardar_informe_interactivo",
-                              return_value=Path(tmp) / "informe.xlsx") as informe, \
                  patch.object(stock_negativo, "limpiar_descargas",
                               side_effect=error_limpieza or None, return_value=[]), \
                  patch.object(stock_negativo, "rotar_log"):
                 async def confirmar(_items, _omitidos):
                     return decision
                 ok = await stock_negativo.ejecutar_ajuste_completo(confirmar_fn=confirmar)
-                return ok, aplicar.await_count, informe.call_count
+                return ok, aplicar.await_count, [p.name for p in Path(tmp).iterdir() if p.suffix == ".xlsx"]
 
     async def test_ajuste_confirmado_no_genera_excel(self):
-        self.assertEqual(await self._ejecutar_simulado(True), (True, 1, 0))
+        self.assertEqual(await self._ejecutar_simulado(True), (True, 1, []))
 
     async def test_cancelar_no_aplica_ajuste(self):
-        self.assertEqual(await self._ejecutar_simulado(False), (False, 0, 0))
+        self.assertEqual(await self._ejecutar_simulado(False), (False, 0, []))
         self.assertTrue(stock_negativo.ULTIMO_AJUSTE_CANCELADO)
 
     async def test_fallo_de_limpieza_no_convierte_guardado_en_fallo(self):
-        self.assertEqual(await self._ejecutar_simulado(True, RuntimeError("bloqueado")), (True, 1, 0))
+        self.assertEqual(await self._ejecutar_simulado(True, RuntimeError("bloqueado")), (True, 1, []))
         self.assertIn("bloqueado", stock_negativo.ULTIMO_ERROR_LIMPIEZA)
 
     async def test_guardado_lento_queda_incierto_sin_reintento(self):
@@ -248,68 +246,6 @@ class CruzarNegativosTests(unittest.TestCase):
 
         self.assertEqual(resultado, [])
         self.assertEqual(omitidos[0]["motivo"], "no disponible para venta")
-
-
-class InformeExcelTests(unittest.TestCase):
-    def test_informe_solo_contiene_negativos_cargados(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            carpeta = Path(tmp)
-            resultado = carpeta / "resultado.json"
-            destino = carpeta / "informe.xlsx"
-            resultado.write_text(
-                json.dumps({
-                    "fecha": "2026-06-09T16:34:40",
-                    "bodega": "LIBERTADOR 1476",
-                    "articulos": [
-                        {
-                            "codigo": "A000001",
-                            "codigo_barra": "0012345",
-                            "stock_actual": "-15.5",
-                            "cantidad": "15.5",
-                            "estado": "cargado",
-                        },
-                        {
-                            "codigo": "A000002",
-                            "codigo_barra": "999",
-                            "stock_actual": "2",
-                            "estado": "omitido_no_negativo",
-                        },
-                        {
-                            "codigo": "P000003",
-                            "codigo_barra": "888",
-                            "stock_actual": "-3",
-                            "cantidad": "3",
-                            "estado": "cargado",
-                        },
-                    ],
-                }),
-                encoding="utf-8",
-            )
-            items = [
-                stock_negativo.AdjustmentItem(
-                    codigo="A000001",
-                    descripcion="Articulo de prueba",
-                    stock_informe="-15.5",
-                    codigo_barra="0012345",
-                    cantidad_propuesta="15.5",
-                )
-            ]
-
-            stock_negativo.crear_informe(resultado, items, destino)
-
-            workbook = load_workbook(destino, read_only=True, data_only=True)
-            try:
-                filas = list(workbook.active.iter_rows(values_only=True))
-            finally:
-                workbook.close()
-
-        self.assertEqual(filas[0], stock_negativo.INFORME_HEADERS)
-        self.assertEqual(len(filas), 2)
-        self.assertEqual(filas[1][2], "A000001")
-        self.assertEqual(filas[1][3], "Articulo de prueba")
-        self.assertEqual(filas[1][4], "0012345")
-        self.assertEqual(filas[1][5], -15.5)
-        self.assertEqual(filas[1][6], 15.5)
 
 
 class LimpiarDescargasTests(unittest.TestCase):
