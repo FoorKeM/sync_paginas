@@ -43,7 +43,7 @@ import config as _cfg
 from version import APP_VERSION
 
 
-# ── Importar los 3 módulos ─────────────────────────────────
+# ── Importar los módulos ─────────────────────────────────
 try:
     import upload_precios
     _tiene_upload = True
@@ -52,21 +52,12 @@ except ImportError:
 
 try:
     import sync_articulos
-    _tiene_articulos = True
-except ImportError:
-    _tiene_articulos = False
-
-try:
-    import sync_precios
-    _tiene_precios = True
-except ImportError:
-    _tiene_precios = False
-
-try:
     import sync_packs
-    _tiene_packs = True
+    import sync_precios
+    from sesion_sync import Sincronizador
+    _tiene_sync = True
 except ImportError:
-    _tiene_packs = False
+    _tiene_sync = False
 
 try:
     import updater
@@ -461,8 +452,11 @@ async def ejecutar_operacion(nombre, fn, origen="Menú"):
         finally:
             _resultados_operacion = anterior
 
-async def ejecutar_con_reintentos(nombre, fn_check, fn_run, permitir_correccion=True):
-    """Ctrl+C cancela la fuente actual y devuelve el control al menú."""
+async def ejecutar_con_reintentos(nombre, fn_check, fn_run, permitir_correccion=True, detallar=None):
+    """Ctrl+C cancela la fuente actual y devuelve el control al menú.
+
+    `detallar(resultado)` entrega un resultado por fuente cuando se ejecutan varias juntas.
+    """
     global _fuente_cancelada, _ultimo_error_fuente
     _fuente_cancelada = False
     _ultimo_error_fuente = ""
@@ -479,17 +473,20 @@ async def ejecutar_con_reintentos(nombre, fn_check, fn_run, permitir_correccion=
         print(f"  {nombre}: Ctrl+C para cancelar esta fuente.")
         resultado = await _ejecutar_con_reintentos_impl(nombre, fn_check, fn_run, permitir_correccion)
         if _resultados_operacion is not None:
-            _resultados_operacion.append({"nombre": nombre, "ok": resultado,
-                                          "detalle": _ultimo_error_fuente if not resultado else ""})
+            _resultados_operacion.extend(detallar(resultado) if detallar else [
+                {"nombre": nombre, "ok": resultado,
+                 "detalle": _ultimo_error_fuente if not resultado else ""}])
         return resultado
     except asyncio.CancelledError:
         _fuente_cancelada = True
         if tarea:
             tarea.uncancel()
         os.environ.pop(MODO_LIMPIO_ENV, None)
+        _ultimo_error_fuente = "Cancelado"
         print(f"  ⏹️  {nombre} cancelado. Los pasos ya completados se conservan.")
         if _resultados_operacion is not None:
-            _resultados_operacion.append({"nombre": nombre, "ok": False, "detalle": "Cancelado"})
+            _resultados_operacion.extend(detallar(False) if detallar else [
+                {"nombre": nombre, "ok": False, "detalle": "Cancelado"}])
         return False
     finally:
         if instalado:
@@ -622,44 +619,101 @@ async def run_upload_manual_con_excel():
         upload_precios.EXCEL_FORZADO = excel_anterior
 
 
+def _detalle_error(error):
+    """Motivo breve para Telegram, sin el texto técnico que añade el navegador."""
+    return f"Etapa {error.etapa}: {type(error.__cause__ or error).__name__}"
+
+
+async def _sincronizar(*modulos):
+    """Lleva las fuentes a Mercadohouse con un solo acceso a cada sistema.
+
+    Los reintentos repiten únicamente las fuentes que faltan. Devuelve
+    [(nombre, ok)] en el orden pedido.
+    """
+    if not _tiene_sync:
+        print("  ❌  No se encontraron los módulos de sincronización.")
+        return [("Sincronización", False)]
+    fuentes = [modulo.FUENTE for modulo in modulos]
+    pendientes, errores = list(fuentes), {}
+
+    async def correr():
+        errores.clear()
+        sincronizador = Sincronizador(pendientes)
+        try:
+            await sincronizador.ejecutar()
+        finally:
+            for fuente in sincronizador.completadas:
+                pendientes.remove(fuente)
+            errores.update(sincronizador.errores)
+        if errores:
+            raise next(iter(errores.values()))
+
+    def detallar(_resultado):
+        detalles = []
+        for fuente in fuentes:
+            falta = fuente in pendientes
+            detalle = ""
+            if falta:
+                detalle = (_ultimo_error_fuente if fuente not in errores or _fuente_cancelada
+                           else _detalle_error(errores[fuente]))
+            detalles.append({"nombre": f"Sync {fuente.nombre}", "ok": not falta, "detalle": detalle})
+        return detalles
+
+    con_precios = sync_precios in modulos
+    if con_precios:
+        esperados = dict(upload_precios.ULTIMOS_PRECIOS_CONFIRMADOS) if _tiene_upload else {}
+        sync_precios.PRECIOS_ESPERADOS = esperados
+        if esperados:
+            print(f"  Verificando propagacion de {len(esperados)} precio(s) antes de subir a Mercadohouse.")
+    try:
+        await ejecutar_con_reintentos(
+            "Sync " + " + ".join(fuente.nombre for fuente in fuentes),
+            lambda: True, correr, detallar=detallar)
+    finally:
+        if con_precios:
+            sync_precios.PRECIOS_ESPERADOS = {}
+            if _tiene_upload:
+                upload_precios.ULTIMOS_PRECIOS_CONFIRMADOS = {}
+    return [(f"Sync {fuente.nombre}", fuente not in pendientes) for fuente in fuentes]
+
+
+async def _sincronizar_con_resumen(encabezado, *modulos):
+    titulo(encabezado, depende_sucursal=sync_precios in modulos)
+    inicio = datetime.now()
+    return _mostrar_resumen(await _sincronizar(*modulos), inicio)
+
+
+def _mostrar_resumen(resultados, inicio, extra=None):
+    """Cierra una ejecución de varios pasos e indica si terminaron todos."""
+    m, s = divmod(int((datetime.now() - inicio).total_seconds()), 60)
+    print()
+    print("  " + "═" * 54)
+    print("  RESUMEN")
+    print("  " + "═" * 54)
+    for nombre, ok in resultados:
+        print(f"  {'✅' if ok else '❌'}  {nombre}")
+    if extra:
+        extra()
+    todos_ok = bool(resultados) and all(ok for _, ok in resultados) and not _fuente_cancelada
+    print(f"\n  Tiempo total: {m}m {s}s")
+    if todos_ok:
+        print("  🎉  Todo completado sin errores.")
+    print("  " + "═" * 54)
+    return todos_ok
+
+
 async def run_articulos():
-    titulo("PASO 2 — Sync Artículos Tivendo POS → Mercadohouse", depende_sucursal=False)
-    return await ejecutar_con_reintentos(
-        "Sync Artículos",
-        lambda: _tiene_articulos,
-        sync_articulos.sincronizar
-    )
+    return await _sincronizar_con_resumen(
+        "PASO 2 — Sync Artículos Tivendo POS → Mercadohouse", sync_articulos)
 
 
 async def run_precios():
-    titulo("PASO 3 — Sync Precios Tivendo ERP → Mercadohouse", depende_sucursal=True)
-    esperados = (
-        dict(getattr(upload_precios, "ULTIMOS_PRECIOS_CONFIRMADOS", {}))
-        if _tiene_upload
-        else {}
-    )
-    sync_precios.PRECIOS_ESPERADOS = esperados
-    if esperados:
-        print(f"  Verificando propagacion de {len(esperados)} precio(s) antes de subir a Mercadohouse.")
-    try:
-        return await ejecutar_con_reintentos(
-            "Sync Precios",
-            lambda: _tiene_precios,
-            sync_precios.sincronizar
-        )
-    finally:
-        sync_precios.PRECIOS_ESPERADOS = {}
-        if _tiene_upload:
-            upload_precios.ULTIMOS_PRECIOS_CONFIRMADOS = {}
+    return await _sincronizar_con_resumen(
+        "PASO 3 — Sync Precios Tivendo ERP → Mercadohouse", sync_precios)
 
 
 async def run_packs():
-    titulo("PASO 4 — Sync Packs Tivendo POS", depende_sucursal=False)
-    return await ejecutar_con_reintentos(
-        "Sync Packs",
-        lambda: _tiene_packs,
-        sync_packs.exportar_packs
-    )
+    return await _sincronizar_con_resumen("PASO 4 — Sync Packs Tivendo POS", sync_packs)
 
 
 def _confirmar_ajuste_stock_negativo(items, omitidos=None) -> bool:
@@ -712,50 +766,23 @@ async def run_stock_negativo(permitir_correccion=True, confirmar_fn=None):
 
 
 # ── Ciclo completo ─────────────────────────────────────────
-async def run_completo(interactivo=True):
+async def run_completo():
     titulo("CICLO COMPLETO  1 ➜ 2 ➜ 4 ➜ 3", depende_sucursal=True)
     inicio = datetime.now()
-    pasos = [
-        ("Upload Precios → Tivendo POS",    run_upload),
-        ("Sync Artículos Tivendo POS → MH", run_articulos),
-        ("Sync Packs     Tivendo POS → MH", run_packs),
-        ("Sync Precios   Tivendo ERP → MH", run_precios),
-    ]
-    resultados = []
-    for nombre, fn in pasos:
-        if fn is run_precios and resultados and not resultados[0][1]:
-            print("\n  ⏭️  Sync Precios omitido: Upload Precios no terminó; se evita subir precios anteriores.")
-            resultados.append((nombre, False))
-            if _resultados_operacion is not None:
-                _resultados_operacion.append({"nombre": "Sync Precios", "ok": False,
-                                              "detalle": "Omitido: Upload Precios falló"})
-            continue
-        print(f"\n  ▶  Iniciando: {nombre}...")
-        ok = await fn()
-        resultados.append((nombre, ok))
-        if _fuente_cancelada:
-            print("  Actualización cancelada; se conservan los pasos completados.")
-            break
-        if not ok:
-            print(f"\n  ⚠️   Falló: {nombre}")
-            print("  Continuando con las fuentes independientes.")
-
-    dur = datetime.now() - inicio
-    m, s = divmod(int(dur.total_seconds()), 60)
-    print()
-    print("  " + "═" * 54)
-    print("  RESUMEN")
-    print("  " + "═" * 54)
-    for nombre, ok in resultados:
-        icono = "✅" if ok else "❌"
-        print(f"  {icono}  {nombre}")
-    imprimir_resumen_upload_precios()
-    todos_ok = all(ok for _, ok in resultados)
-    print(f"\n  Tiempo total: {m}m {s}s")
-    if todos_ok:
-        print("  🎉  Todo completado sin errores.")
-    print("  " + "═" * 54)
-    return todos_ok
+    resultados = [("Upload Precios → Tivendo POS", await run_upload())]
+    subio_precios = resultados[0][1]
+    if _fuente_cancelada:
+        print("  Actualización cancelada; se conservan los pasos completados.")
+    elif subio_precios:
+        resultados += await _sincronizar(sync_articulos, sync_packs, sync_precios)
+    else:
+        print("\n  ⏭️  Sync Precios omitido: Upload Precios no terminó; se evita subir precios anteriores.")
+        resultados += await _sincronizar(sync_articulos, sync_packs)
+        resultados.append(("Sync Precios", False))
+        if _resultados_operacion is not None:
+            _resultados_operacion.append({"nombre": "Sync Precios", "ok": False,
+                                          "detalle": "Omitido: Upload Precios falló"})
+    return _mostrar_resumen(resultados, inicio, imprimir_resumen_upload_precios)
 
 
 async def run_completo_manual_con_excel():
@@ -776,109 +803,18 @@ async def run_completo_manual_con_excel():
 
 # ── Solo pasos 2 y 3 ──────────────────────────────────────
 async def run_solo_sync():
-    titulo("SYNC MANUAL  2 ➜ 3  (sin upload)", depende_sucursal=True)
-    inicio = datetime.now()
-    pasos = [
-        ("Sync Artículos Tivendo POS → MH", run_articulos),
-        ("Sync Precios   Tivendo ERP → MH", run_precios),
-    ]
-    resultados = []
-    for nombre, fn in pasos:
-        print(f"\n  ▶  Iniciando: {nombre}...")
-        ok = await fn()
-        resultados.append((nombre, ok))
-        if _fuente_cancelada:
-            print("  Actualización cancelada; se conservan los pasos completados.")
-            break
-        if not ok:
-            print(f"\n  ⚠️   Falló: {nombre}")
-            print("  Continuando con la siguiente fuente independiente.")
-
-    dur = datetime.now() - inicio
-    m, s = divmod(int(dur.total_seconds()), 60)
-    print()
-    print("  " + "═" * 54)
-    print("  RESUMEN")
-    print("  " + "═" * 54)
-    for nombre, ok in resultados:
-        icono = "✅" if ok else "❌"
-        print(f"  {icono}  {nombre}")
-    print(f"\n  Tiempo total: {m}m {s}s")
-    if all(ok for _, ok in resultados):
-        print("  🎉  Todo completado sin errores.")
-    print("  " + "═" * 54)
-    return bool(resultados) and all(ok for _, ok in resultados) and not _fuente_cancelada
+    return await _sincronizar_con_resumen(
+        "SYNC MANUAL  2 ➜ 3  (sin upload)", sync_articulos, sync_precios)
 
 
 async def run_packs_y_precios():
-    titulo("SYNC PACKS + PRECIOS  4 ➜ 3", depende_sucursal=True)
-    inicio = datetime.now()
-    pasos = [
-        ("Sync Packs   Tivendo POS → MH", run_packs),
-        ("Sync Precios Tivendo ERP → MH", run_precios),
-    ]
-    resultados = []
-    for nombre, fn in pasos:
-        print(f"\n  ▶  Iniciando: {nombre}...")
-        ok = await fn()
-        resultados.append((nombre, ok))
-        if _fuente_cancelada:
-            print("  Actualización cancelada; se conservan los pasos completados.")
-            break
-        if not ok:
-            print(f"\n  ⚠️   Falló: {nombre}")
-            print("  Continuando con la siguiente fuente independiente.")
-
-    dur = datetime.now() - inicio
-    m, s = divmod(int(dur.total_seconds()), 60)
-    print()
-    print("  " + "═" * 54)
-    print("  RESUMEN")
-    print("  " + "═" * 54)
-    for nombre, ok in resultados:
-        icono = "✅" if ok else "❌"
-        print(f"  {icono}  {nombre}")
-    print(f"\n  Tiempo total: {m}m {s}s")
-    if all(ok for _, ok in resultados):
-        print("  🎉  Todo completado sin errores.")
-    print("  " + "═" * 54)
-    return bool(resultados) and all(ok for _, ok in resultados) and not _fuente_cancelada
+    return await _sincronizar_con_resumen(
+        "SYNC PACKS + PRECIOS  4 ➜ 3", sync_packs, sync_precios)
 
 
 async def run_sync_todo():
-    titulo("SYNC TODO  2 ➜ 4 ➜ 3", depende_sucursal=True)
-    inicio = datetime.now()
-    pasos = [
-        ("Sync Artículos Tivendo POS → MH", run_articulos),
-        ("Sync Packs     Tivendo POS → MH", run_packs),
-        ("Sync Precios   Tivendo ERP → MH", run_precios),
-    ]
-    resultados = []
-    for nombre, fn in pasos:
-        print(f"\n  ▶  Iniciando: {nombre}...")
-        ok = await fn()
-        resultados.append((nombre, ok))
-        if _fuente_cancelada:
-            print("  Actualización cancelada; se conservan los pasos completados.")
-            break
-        if not ok:
-            print(f"\n  ⚠️   Falló: {nombre}")
-            print("  Continuando con la siguiente fuente independiente.")
-
-    dur = datetime.now() - inicio
-    m, s = divmod(int(dur.total_seconds()), 60)
-    print()
-    print("  " + "═" * 54)
-    print("  RESUMEN")
-    print("  " + "═" * 54)
-    for nombre, ok in resultados:
-        icono = "✅" if ok else "❌"
-        print(f"  {icono}  {nombre}")
-    print(f"\n  Tiempo total: {m}m {s}s")
-    if all(ok for _, ok in resultados):
-        print("  🎉  Todo completado sin errores.")
-    print("  " + "═" * 54)
-    return bool(resultados) and all(ok for _, ok in resultados) and not _fuente_cancelada
+    return await _sincronizar_con_resumen(
+        "SYNC TODO  2 ➜ 4 ➜ 3", sync_articulos, sync_packs, sync_precios)
 
 
 # ── Programar para HOY (tarea única, no repetitiva) ────────
@@ -1188,7 +1124,7 @@ async def modo_automatico():
             with open(log_auto, "a", encoding="utf-8") as f:
                 f.write(f"[{ts2}] Apagado forzado inmediato solicitado\n")
             if not solicitar_apagado_windows(log_auto, ts2):
-                print("  âš ï¸   Windows rechazo el comando de apagado. Revisa log_automatico.txt.")
+                print("  ⚠️   Windows rechazó el comando de apagado. Revisa log_automatico.txt.")
         else:
             print()
             print("  " + "═" * 54)
@@ -1341,24 +1277,12 @@ def _recargar_credenciales_para_ejecucion():
 
 
 def _aplicar_credenciales(tv_email, tv_pass, mh_email, mh_pass):
+    import credenciales as _cred
+    _cred.TIVENDO_EMAIL, _cred.TIVENDO_PASSWORD = tv_email, tv_pass
+    _cred.MH_EMAIL, _cred.MH_PASSWORD = mh_email, mh_pass
     if _tiene_upload:
         upload_precios.EMAIL = tv_email
         upload_precios.PASSWORD = tv_pass
-    if _tiene_articulos:
-        sync_articulos.TIVENDO_EMAIL = tv_email
-        sync_articulos.TIVENDO_PASSWORD = tv_pass
-        sync_articulos.MH_EMAIL = mh_email
-        sync_articulos.MH_PASSWORD = mh_pass
-    if _tiene_precios:
-        sync_precios.TIVENDO_EMAIL = tv_email
-        sync_precios.TIVENDO_PASSWORD = tv_pass
-        sync_precios.MH_EMAIL = mh_email
-        sync_precios.MH_PASSWORD = mh_pass
-    if _tiene_packs:
-        sync_packs.TIVENDO_EMAIL = tv_email
-        sync_packs.TIVENDO_PASSWORD = tv_pass
-        sync_packs.MH_EMAIL = mh_email
-        sync_packs.MH_PASSWORD = mh_pass
     if _tiene_stock_negativo:
         stock_negativo.EMAIL = tv_email
         stock_negativo.PASSWORD = tv_pass

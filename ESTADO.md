@@ -4,27 +4,37 @@ Bitácora compartida entre Codex y Claude Code. Se lee al bajar la última versi
 
 ## Versión actual
 
-- **Código en `master`:** v1.9.81 (`version.py`)
+- **Código en `master`:** v1.9.82 (`version.py`), sin publicar
 - **Último release publicado:** v1.9.81 — 2026-11-26 (los otros PC se actualizan a esta)
 - **Release en borrador:** v1.9.77 (revertido el 2026-11-20; no publicar)
 
 ## En curso
 
-Nada en curso.
+Optimización y limpieza por etapas (pedida por el usuario el 2026-12-29).
+
+- **Etapa 1, v1.9.82 — hecha, falta probarla con las cuentas reales.** `sesion_sync.py` hace un solo acceso a cada sistema para todas las fuentes. Artículos/packs (POS) y precios (ERP) se descargan a la vez; las cargas a Mercadohouse van de a una y en orden, porque los artículos deben existir antes que sus packs y precios.
+  - Exe de prueba: `portable/prueba_v1.9.82/MHSync.exe` (local). No publicar hasta que el usuario confirme.
+  - Pruebas: 163 automáticas y `python tests/navegador_simulado.py` (navegador real con páginas simuladas, sin red ni claves).
+  - Referencia anterior: la suma de medianas de artículos, packs y precios por separado era de unos 127 s (registros desde el 12-11-2026).
+- **Etapa 2 — pendiente de aprobación:** borrar el código sin uso listado abajo.
+- **Etapa 3 — pendiente:** pasar Upload Precios y Stock Negativo a la sesión común; separar `menu.py`.
 
 ## Pendientes y observaciones
 
 Detectados al revisar el proyecto; ninguno está decidido todavía.
 
-- `menu.py` (aviso de apagado rechazado en `modo_automatico`): el texto aparece con caracteres corruptos (`âš ï¸`).
+- Código sin uso, por borrar si el usuario aprueba: en `stock_negativo.py`, `guardar_informe_interactivo`, `crear_informe`, `elegir_destino_informe` y sus auxiliares (el informe Excel se quitó en v1.9.81); en `utils.py`, `limpiar_carpeta_archivos`, `click_y_capturar_pagina` y el guardado de sesión (`browser_session.json` y `MODO_LIMPIO_ENV`): se escribe en cada acceso y nunca se lee.
+- Edge abre `edge://downloads-hub/` al comenzar una descarga; no es un módulo cargando (ver `abrir_modulo_defontana`). Un clic en una pestaña que está detrás puede quedar esperando: usar `turno` y `traer_al_frente`.
+- El Buscador de Códigos lee `config_sucursal.json` de MHSync: no mover ni renombrar ese archivo.
 - `README.md` desactualizado: no menciona Telegram, stock negativo, bandeja ni autoactualizador, y dice que `credenciales.py` no está en el repo (sí está; lo excluido es `credenciales.json`).
-- `menu.py` tiene unas 2.265 líneas y mezcla interfaz, orquestación, programación, bandeja, bot y actualización.
+- `menu.py` tiene unas 2.200 líneas y mezcla interfaz, orquestación, programación, bandeja, bot y actualización.
 - En `portable/MercadohouseSync/` (local, fuera de git) se acumulan ejecutables viejos `MHSync_V1.9.x.exe`.
 
 ## Historial reciente
 
 Lo más nuevo arriba. Una línea por cambio: fecha, versión, agente y qué cambió.
 
+- 2026-12-29 — v1.9.82 — Claude — Sincronización con un solo acceso por sistema y descargas a la vez; los reintentos repiten solo la fuente que falló; el primer clic perdido del portal se repite a los 3 s en vez de 8 s; los Excel descargados se borran al terminar.
 - 2026-12-01 — sin versión — Claude — Se crean `ESTADO.md` y las reglas de trabajo alternado en `AGENTS.md`.
 - 2026-11-26 — v1.9.81 — Ajuste de stock negativo sin informe Excel; espera de guardado de 10 min; Telegram distingue éxito confirmado de resultado incierto.
 - 2026-11-26 — v1.9.80 — Confirmación de stock por Telegram con un único resumen (sucursal, cantidad, omitidos).

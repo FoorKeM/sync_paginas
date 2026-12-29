@@ -4,81 +4,25 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 from subprocess import CompletedProcess
 
+import credenciales
 import menu
 
 
 class MenuCredentialTests(unittest.TestCase):
     def test_guardar_credenciales_updates_runtime_values_for_all_modules(self):
-        originales = {
-            "upload": (menu.upload_precios.EMAIL, menu.upload_precios.PASSWORD),
-            "articulos": (
-                menu.sync_articulos.TIVENDO_EMAIL,
-                menu.sync_articulos.TIVENDO_PASSWORD,
-                menu.sync_articulos.MH_EMAIL,
-                menu.sync_articulos.MH_PASSWORD,
-            ),
-            "precios": (
-                menu.sync_precios.TIVENDO_EMAIL,
-                menu.sync_precios.TIVENDO_PASSWORD,
-                menu.sync_precios.MH_EMAIL,
-                menu.sync_precios.MH_PASSWORD,
-            ),
-            "packs": (
-                menu.sync_packs.TIVENDO_EMAIL,
-                menu.sync_packs.TIVENDO_PASSWORD,
-                menu.sync_packs.MH_EMAIL,
-                menu.sync_packs.MH_PASSWORD,
-            ),
-        }
-        try:
-            with patch("credenciales.guardar_credenciales") as guardar:
-                menu._guardar_credenciales(
-                    "tv@example.com",
-                    "tv-pass",
-                    "mh@example.com",
-                    "mh-pass",
-                )
+        nombres = ("TIVENDO_EMAIL", "TIVENDO_PASSWORD", "MH_EMAIL", "MH_PASSWORD")
+        nuevos = ("tv@example.com", "tv-pass", "mh@example.com", "mh-pass")
+        with patch("credenciales.guardar_credenciales") as guardar, \
+             patch.multiple(credenciales, **dict.fromkeys(nombres, "")), \
+             patch.multiple(menu.upload_precios, EMAIL="", PASSWORD=""), \
+             patch.multiple(menu.stock_negativo, EMAIL="", PASSWORD=""):
+            menu._guardar_credenciales(*nuevos)
 
-            guardar.assert_called_once_with(
-                "tv@example.com",
-                "tv-pass",
-                "mh@example.com",
-                "mh-pass",
-            )
-            self.assertEqual(menu.upload_precios.EMAIL, "tv@example.com")
-            self.assertEqual(menu.upload_precios.PASSWORD, "tv-pass")
-            self.assertEqual(menu.sync_articulos.TIVENDO_EMAIL, "tv@example.com")
-            self.assertEqual(menu.sync_articulos.TIVENDO_PASSWORD, "tv-pass")
-            self.assertEqual(menu.sync_articulos.MH_EMAIL, "mh@example.com")
-            self.assertEqual(menu.sync_articulos.MH_PASSWORD, "mh-pass")
-            self.assertEqual(menu.sync_precios.TIVENDO_EMAIL, "tv@example.com")
-            self.assertEqual(menu.sync_precios.TIVENDO_PASSWORD, "tv-pass")
-            self.assertEqual(menu.sync_precios.MH_EMAIL, "mh@example.com")
-            self.assertEqual(menu.sync_precios.MH_PASSWORD, "mh-pass")
-            self.assertEqual(menu.sync_packs.TIVENDO_EMAIL, "tv@example.com")
-            self.assertEqual(menu.sync_packs.TIVENDO_PASSWORD, "tv-pass")
-            self.assertEqual(menu.sync_packs.MH_EMAIL, "mh@example.com")
-            self.assertEqual(menu.sync_packs.MH_PASSWORD, "mh-pass")
-        finally:
-            menu.upload_precios.EMAIL, menu.upload_precios.PASSWORD = originales["upload"]
-            (
-                menu.sync_articulos.TIVENDO_EMAIL,
-                menu.sync_articulos.TIVENDO_PASSWORD,
-                menu.sync_articulos.MH_EMAIL,
-                menu.sync_articulos.MH_PASSWORD,
-            ) = originales["articulos"]
-            (
-                menu.sync_precios.TIVENDO_EMAIL,
-                menu.sync_precios.TIVENDO_PASSWORD,
-                menu.sync_precios.MH_EMAIL,
-                menu.sync_precios.MH_PASSWORD,
-            ) = originales["precios"]
-            (
-                menu.sync_packs.TIVENDO_EMAIL,
-                menu.sync_packs.TIVENDO_PASSWORD,
-                menu.sync_packs.MH_EMAIL,
-                menu.sync_packs.MH_PASSWORD,
-            ) = originales["packs"]
+            guardar.assert_called_once_with(*nuevos)
+            # Las sincronizaciones leen los accesos de credenciales al iniciar sesión.
+            self.assertEqual(tuple(getattr(credenciales, n) for n in nombres), nuevos)
+            for modulo in (menu.upload_precios, menu.stock_negativo):
+                self.assertEqual((modulo.EMAIL, modulo.PASSWORD), nuevos[:2])
 
     def test_solicitar_apagado_windows_sends_shutdown_command(self):
         with TemporaryDirectory() as tmp, patch("menu.subprocess.run") as run:

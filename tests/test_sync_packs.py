@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 
 import sync_packs
+import utils
 
 
 class FakeFileInput:
@@ -34,7 +35,7 @@ class FakePage:
         self.file_input = FakeFileInput()
         self.buttons = {
             name: FakeButton(name, name in visible_buttons)
-            for name in sync_packs.BOTONES_CARGA_PACKS
+            for name in sync_packs.FUENTE.botones_mh
         }
 
     def locator(self, selector):
@@ -51,12 +52,13 @@ class FakePage:
 class SyncPacksTests(unittest.IsolatedAsyncioTestCase):
     async def test_subir_packs_uses_pack_button_first(self):
         page = FakePage({"CARGAR LISTA DE PACKS"})
-        with patch.object(sync_packs, "pausa_corta", new=self._noop), \
-                patch.object(sync_packs, "esperar_carga_ligera", new=self._noop):
-            await sync_packs.subir_packs_mercadohouse(
+        with patch.object(utils, "pausa_corta", new=self._noop), \
+                patch.object(utils, "esperar_carga_ligera", new=self._noop):
+            await utils.subir_archivo_mercadohouse(
                 page,
                 r"C:\Precios\descargas\packs.xlsx",
                 "packs.xlsx",
+                sync_packs.FUENTE.botones_mh,
                 lambda _msg: None,
             )
 
@@ -68,12 +70,13 @@ class SyncPacksTests(unittest.IsolatedAsyncioTestCase):
         page = FakePage({"CARGAR LISTA DE ARTÍCULOS"})
         logs = []
 
-        with patch.object(sync_packs, "pausa_corta", new=self._noop), \
-                patch.object(sync_packs, "esperar_carga_ligera", new=self._noop):
-            await sync_packs.subir_packs_mercadohouse(
+        with patch.object(utils, "pausa_corta", new=self._noop), \
+                patch.object(utils, "esperar_carga_ligera", new=self._noop):
+            await utils.subir_archivo_mercadohouse(
                 page,
                 r"C:\Precios\descargas\packs.xlsx",
                 "packs.xlsx",
+                sync_packs.FUENTE.botones_mh,
                 logs.append,
             )
 
@@ -84,13 +87,14 @@ class SyncPacksTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_subir_packs_raises_last_error_if_all_buttons_fail(self):
         page = FakePage(set())
-        with patch.object(sync_packs, "pausa_corta", new=self._noop), \
-                patch.object(sync_packs, "esperar_carga_ligera", new=self._noop):
+        with patch.object(utils, "pausa_corta", new=self._noop), \
+                patch.object(utils, "esperar_carga_ligera", new=self._noop):
             with self.assertRaisesRegex(Exception, "CARGAR LISTA DE ARTICULOS"):
-                await sync_packs.subir_packs_mercadohouse(
+                await utils.subir_archivo_mercadohouse(
                     page,
                     r"C:\Precios\descargas\packs.xlsx",
                     "packs.xlsx",
+                    sync_packs.FUENTE.botones_mh,
                     lambda _msg: None,
                 )
 

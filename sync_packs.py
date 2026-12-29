@@ -1,177 +1,35 @@
 """
-SINCRONIZADOR DE PACKS: TIVENDO PUNTO DE VENTAS -> MERCADOHOUSE
+PACKS: Tivendo Punto de Ventas → Mercadohouse.
 
-Flujo:
-  1. Login Tivendo.
-  2. Verifica empresa MERCADO HOUSE SPA.
-  3. Entra a Punto de Ventas.
-  4. Articulos -> Packs.
-  5. Exportar y guardar el archivo descargado.
-  6. Login Mercadohouse.
-  7. Configuracion -> Importadores -> Lista de Packs.
-  8. Selecciona archivo -> Cargar Lista de Packs.
+Exporta Artículos > Packs y lo carga en
+Configuración > Importadores > Lista de Packs.
+El recorrido común (accesos, descargas y cargas) está en sesion_sync.py.
 """
 
 import asyncio
-import sys
-from pathlib import Path
-from app_paths import runtime_path, configure_playwright_browsers, DESCARGA_DIR
-configure_playwright_browsers()
-from playwright.async_api import async_playwright
-from utils import (
-    ErrorAccesoDefontana,
-    ErrorCredenciales,
-    ErrorEtapaFuente,
-    abrir_seccion_pos,
-    asegurar_empresa_mercadohouse,
-    asegurar_punto_ventas_abierto,
-    crear_logger,
-    crear_pagina_trabajo,
-    esperar_carga_ligera,
-    esperar_confirmacion_carga_mercadohouse,
-    guardar_diagnostico,
-    exportar_excel_pos,
-    ir_a_importadores_mercadohouse,
-    login_mercadohouse,
-    login_tivendo,
-    MedidorEtapas,
-    pausa_corta,
-    reintentar_accion,
-    rotar_log,
-)
-from credenciales import TIVENDO_EMAIL, TIVENDO_PASSWORD, MH_EMAIL, MH_PASSWORD
+
+from app_paths import runtime_path
+from sesion_sync import FuentePOS, sincronizar_fuentes
 
 
-CARPETA_DESCARGA = str(DESCARGA_DIR)
-MOSTRAR_NAVEGADOR = False
-
-LOG_FILE = runtime_path("log_packs.txt")
-log = crear_logger(LOG_FILE)
-
-BOTONES_CARGA_PACKS = (
-    "CARGAR LISTA DE PACKS",
-    "CARGAR LISTA DE ARTÍCULOS",
-    "CARGAR LISTA DE ARTICULOS",
-)
-
-
-async def subir_packs_mercadohouse(page, ruta_archivo: str, nombre_archivo: str, log_fn) -> None:
-    """Adjunta el archivo una vez y presiona el primer boton de carga disponible."""
-    await reintentar_accion(
-        "esperar selector de archivo packs",
-        lambda: page.locator('input[type="file"]').wait_for(state="attached", timeout=15000),
-        log_fn,
+class Packs(FuentePOS):
+    nombre = "Packs"
+    seccion = "Packs"
+    archivo_respaldo = "packs.xlsx"
+    pestana_mh = "LISTA DE PACKS"
+    # Mercadohouse ha mostrado el botón de artículos dentro de la pestaña de packs.
+    botones_mh = (
+        "CARGAR LISTA DE PACKS",
+        "CARGAR LISTA DE ARTÍCULOS",
+        "CARGAR LISTA DE ARTICULOS",
     )
 
-    log_fn(f"Subiendo archivo: {nombre_archivo}")
-    await reintentar_accion(
-        "adjuntar archivo packs",
-        lambda: page.locator('input[type="file"]').set_input_files(ruta_archivo),
-        log_fn,
-    )
-    await pausa_corta(0.3)
-    log_fn("Archivo cargado")
-
-    ultimo_error = Exception("No se encontro boton para cargar lista de packs")
-    for boton in BOTONES_CARGA_PACKS:
-        locator = page.get_by_role("button", name=boton)
-        try:
-            await locator.wait_for(state="visible", timeout=1500)
-            log_fn(f"Haciendo clic en '{boton}'...")
-            await reintentar_accion(
-                f"click {boton}",
-                lambda: locator.click(),
-                log_fn,
-            )
-            await esperar_carga_ligera(page)
-            await pausa_corta(1)
-            return
-        except Exception as e:
-            ultimo_error = e
-            log_fn(f"Boton no disponible '{boton}': {e}")
-    raise ultimo_error
+    def describir(self):
+        return ("ℹ️ Sincroniza el catálogo completo — no depende de la sucursal activa",)
 
 
-async def exportar_packs():
-    rotar_log(LOG_FILE)
-    medidor = MedidorEtapas(log, "Packs")
-
-    log("=" * 55)
-    log("INICIO SYNC PACKS TIVENDO -> MERCADOHOUSE")
-    log("ℹ️ Sincroniza el catálogo completo — no depende de la sucursal activa")
-    log("=" * 55)
-
-    Path(CARPETA_DESCARGA).mkdir(parents=True, exist_ok=True)
-
-    async with async_playwright() as p:
-        browser, context, page = await crear_pagina_trabajo(
-            p,
-            mostrar_navegador=MOSTRAR_NAVEGADOR,
-            carpeta_descarga=CARPETA_DESCARGA,
-            incognito=True,
-        )
-
-        ruta_archivo = None
-
-        try:
-            with medidor.etapa("Login Tivendo"):
-                await login_tivendo(page, TIVENDO_EMAIL, TIVENDO_PASSWORD, log)
-
-            with medidor.etapa("Verificar empresa"):
-                await asegurar_empresa_mercadohouse(page, log, TIVENDO_EMAIL, TIVENDO_PASSWORD)
-
-            with medidor.etapa("Abrir Punto de Ventas"):
-                pos_page = await asegurar_punto_ventas_abierto(context, page, log)
-            log(f"En Punto de Ventas: {pos_page.url}")
-
-            with medidor.etapa("Abrir Packs"):
-                await abrir_seccion_pos(pos_page, "Packs", log)
-                log(f"En Packs: {pos_page.url}")
-
-            with medidor.etapa("Exportar packs Tivendo"):
-                nombre_archivo, ruta_archivo = await exportar_excel_pos(
-                    pos_page, CARPETA_DESCARGA, "packs.xlsx", log
-                )
-
-            log(f"Archivo de packs descargado: {nombre_archivo}")
-            log(f"Guardado en: {ruta_archivo}")
-
-            with medidor.etapa("Login Mercadohouse"):
-                await login_mercadohouse(page, MH_EMAIL, MH_PASSWORD, log)
-
-            await ir_a_importadores_mercadohouse(page, "LISTA DE PACKS", log)
-            log("Pestana Lista de Packs abierta")
-
-            with medidor.etapa("Subir packs Mercadohouse"):
-                await subir_packs_mercadohouse(page, ruta_archivo, nombre_archivo, log)
-                await esperar_confirmacion_carga_mercadohouse(page, log)
-            log("Lista de packs cargada")
-
-            log("=" * 55)
-            log("SYNC PACKS COMPLETADO")
-            log("=" * 55)
-
-        except asyncio.CancelledError:
-            await browser.close()
-            raise
-        except Exception as e:
-            if isinstance(e, (ErrorCredenciales, ErrorAccesoDefontana)):
-                await browser.close()
-                raise
-            log(f"ERROR: {e}")
-            try:
-                captura = pos_page if "pos_page" in dir() else page
-                await guardar_diagnostico(captura, e, log, "sync_packs", medidor)
-            except Exception:
-                pass
-            medidor.resumen()
-            await browser.close()
-            raise ErrorEtapaFuente("Packs", medidor.ultima_etapa or "Inicio", e) from e
-
-        await browser.close()
-        medidor.resumen()
-        log("")
+FUENTE = Packs(runtime_path("log_packs.txt"))
 
 
 if __name__ == "__main__":
-    asyncio.run(exportar_packs())
+    asyncio.run(sincronizar_fuentes(FUENTE))

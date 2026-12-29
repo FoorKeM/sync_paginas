@@ -59,17 +59,17 @@ class GuardadoSeguroTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(old.read_bytes(), b"previous")
             self.assertFalse(list(Path(tmp).glob("*.part")))
 
-    async def test_provisional_price_keeps_previous_file_until_business_check(self):
+    async def test_price_list_without_articles_keeps_previous_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             previous = Path(tmp) / "precios.xls"
             previous.write_bytes(b"previous valid export")
-            html = b"<html><table><tr><td>Cabecera</td></tr><tr><td></td><td>A001</td><td>Rango</td><td>2500</td></tr></table></html>"
-            _, provisional = await utils.guardar_descarga_validada(
-                DescargaFalsa("precios.xls", html), tmp, "precios.xls", lambda _: None,
-                sync_precios.leer_precios_exportados, provisional=True,
-            )
+            html = b"<html><table><tr><td>Cabecera</td></tr></table></html>" + b" " * 100
+            with self.assertRaisesRegex(ValueError, "sin art"):
+                await utils.guardar_descarga_validada(
+                    DescargaFalsa("precios.xls", html), tmp, "precios.xls", lambda _: None,
+                    sync_precios.leer_precios_exportados,
+                )
             self.assertEqual(previous.read_bytes(), b"previous valid export")
-            self.assertEqual(sync_precios.leer_precios_exportados(Path(provisional)), {"A001": 2500})
 
 
 class LocatorFalso:
@@ -135,6 +135,42 @@ class NavegacionTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIs(found, pos)
         click.assert_not_awaited()
+
+    async def _abrir_con_primer_clic_perdido(self, extra=()):
+        """Abre POS simulando el reloj: el portal ignora el primer clic. Devuelve los clics."""
+        portal = PaginaFalsa("https://portal.defontana.com/dashboard")
+        context = type("Contexto", (), {"pages": [portal]})()
+        reloj, clics = [100.0], []
+
+        async def clic(_page, _nombre):
+            clics.append(reloj[0] - 100)
+            if len(clics) == 1:
+                context.pages.extend(PaginaFalsa(url) for url in extra)
+            else:
+                context.pages.append(PaginaFalsa("https://tivendoapp.defontana.com/inicio"))
+
+        async def dormir(segundos):
+            reloj[0] += segundos
+
+        loop = type("Loop", (), {"time": lambda _self: reloj[0]})()
+        with patch.object(utils, "click_tarjeta_defontana", clic), \
+             patch.object(utils.asyncio, "sleep", dormir), \
+             patch.object(utils.asyncio, "get_running_loop", lambda: loop):
+            await utils.abrir_modulo_defontana(
+                context, portal, "Punto de Ventas", "tivendoapp.defontana.com",
+                ("Artículos",), lambda _: None)
+        return clics
+
+    async def test_lost_first_click_is_repeated_soon(self):
+        self.assertLess((await self._abrir_con_primer_clic_perdido())[1], 4)
+
+    async def test_internal_downloads_tab_is_not_a_loading_module(self):
+        clics = await self._abrir_con_primer_clic_perdido(["edge://downloads-hub/"])
+        self.assertLess(clics[1], 4)
+
+    async def test_loading_tab_gets_more_time_before_another_click(self):
+        clics = await self._abrir_con_primer_clic_perdido(["about:blank"])
+        self.assertGreaterEqual(clics[1], 12)
 
     async def test_recovers_listing_from_actual_link_url(self):
         page = PaginaFalsa("https://tivendoapp.defontana.com/")

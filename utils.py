@@ -44,9 +44,16 @@ def crear_logger(log_path: Path):
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         linea = f"[{timestamp}] {msg}"
         print(linea)
+        escribir(linea)
+
+    def escribir(linea):
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(linea + "\n")
 
+    def solo_archivo(msg: str):
+        escribir(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}")
+
+    log.solo_archivo = solo_archivo
     return log
 
 
@@ -243,31 +250,23 @@ async def reintentar_accion(nombre: str, accion, log_fn=None, intentos: int = 3,
 
 
 async def launch_chromium(p, headless=True, downloads_path=None, args=None):
-    """Lanza Chromium; en exe prefiere el navegador controlado por Playwright."""
+    """Lanza el navegador de Playwright o, si no está instalado, Edge o Chrome del equipo."""
     kwargs = {"headless": headless}
     if downloads_path is not None:
         kwargs["downloads_path"] = downloads_path
     if args is not None:
         kwargs["args"] = args
 
-    if getattr(sys, "frozen", False):
-        ultimo_error = None
+    ultimo_error = None
+    for canal in (None, "msedge", "chrome"):
         try:
-            return await p.chromium.launch(**kwargs)
+            return await p.chromium.launch(**kwargs, **({"channel": canal} if canal else {}))
         except Exception as exc:
             ultimo_error = exc
-        for channel in ("msedge", "chrome"):
-            try:
-                return await p.chromium.launch(channel=channel, **kwargs)
-            except Exception as exc:
-                ultimo_error = exc
-        if ultimo_error:
-            raise Exception(
-                "No se pudo abrir Microsoft Edge ni Google Chrome. "
-                "Instala Edge/Chrome o usa la version portable con ms-playwright."
-            ) from ultimo_error
-
-    return await p.chromium.launch(**kwargs)
+    raise Exception(
+        "No se pudo abrir Microsoft Edge ni Google Chrome. "
+        "Instala Edge/Chrome o usa la version portable con ms-playwright."
+    ) from ultimo_error
 
 
 async def crear_pagina_trabajo(
@@ -312,6 +311,27 @@ async def crear_pagina_trabajo(
 
 async def pausa_corta(segundos: float = 0.2) -> None:
     await asyncio.sleep(segundos)
+
+
+async def traer_al_frente(page) -> None:
+    """Muestra la pestaña antes de un clic: detrás de otra, el clic queda esperando segundos."""
+    try:
+        await page.bring_to_front()
+    except Exception:
+        pass
+
+
+async def en_hilo(funcion, *args):
+    """Lee o comprueba archivos grandes sin detener las otras descargas.
+
+    Si se cancela, espera a que el hilo suelte el archivo: Windows no deja borrarlo antes.
+    """
+    lectura = asyncio.ensure_future(asyncio.to_thread(funcion, *args))
+    try:
+        return await asyncio.shield(lectura)
+    except asyncio.CancelledError:
+        await asyncio.wait({lectura})
+        raise
 
 
 async def esperar_carga_ligera(page, timeout: int = 15000) -> None:
@@ -375,7 +395,13 @@ async def click_tarjeta_defontana(page, nombre: str) -> None:
         nombres,
         )
 
+    await traer_al_frente(page)
+    # El panel dibuja sus tarjetas después de cargar.
+    limite = time.monotonic() + 4
     resultado = await marcar_tarjeta()
+    while not resultado and time.monotonic() < limite:
+        await pausa_corta(0.25)
+        resultado = await marcar_tarjeta()
     if not resultado:
         try:
             await page.get_by_text("Todos", exact=True).first.click(timeout=5000)
@@ -401,7 +427,10 @@ async def abrir_modulo_defontana(context, portal, nombre, host, controles, log_f
     """Reutiliza la pestaña del módulo y confirma host más controles visibles."""
     loop = asyncio.get_running_loop()
     inicio = loop.time()
-    ultimo_clic = inicio - 10
+    # El portal suele perder el primer clic porque aún no responde. Si nada se abrió
+    # se repite pronto; si algo ya está cargando, se le da más tiempo.
+    ESPERA_SIN_RESPUESTA, ESPERA_CARGANDO = 3, 12
+    proximo_clic = inicio
     paginas_iniciales = set(context.pages)
     directa_usada = False
     ultimo_error = None
@@ -416,18 +445,23 @@ async def abrir_modulo_defontana(context, portal, nombre, host, controles, log_f
                         return candidata
                 except Exception as exc:
                     ultimo_error = exc
-        # Una pestaña nueva todavía puede estar en about:blank mientras carga.
-        pestaña_pendiente = any(p not in paginas_iniciales and p.url in ("about:blank", "")
-                               for p in candidatas)
-        if not paginas_modulo and not pestaña_pendiente and loop.time() - ultimo_clic >= 8:
+        # La pestaña nueva pasa por about:blank y por direcciones intermedias. No cuentan
+        # las internas: Edge abre edge://downloads-hub/ al comenzar una descarga.
+        cargando = any(p not in paginas_iniciales
+                       and p.url.startswith(("http://", "https://", "about:blank"))
+                       for p in candidatas)
+        if cargando and proximo_clic > inicio:
+            proximo_clic = max(proximo_clic, ultimo_clic + ESPERA_CARGANDO)
+        if not paginas_modulo and loop.time() >= proximo_clic:
             origen = next((p for p in candidatas if "portal.defontana.com" == urlsplit(p.url).hostname), None)
             if origen:
-                ultimo_clic = loop.time()
                 log_fn(f"Abriendo {nombre} desde el portal...")
                 try:
                     await click_tarjeta_defontana(origen, nombre)
                 except Exception as exc:
                     ultimo_error = exc
+                ultimo_clic = loop.time()
+                proximo_clic = ultimo_clic + ESPERA_SIN_RESPUESTA
         if url_directa and not directa_usada and loop.time() - inicio >= 12 and not paginas_modulo:
             directa_usada = True
             log_fn(f"{nombre} sigue en el portal; abriendo dirección conocida en la misma sesión...")
@@ -442,6 +476,7 @@ async def abrir_modulo_defontana(context, portal, nombre, host, controles, log_f
 
 async def abrir_seccion_pos(page, nombre, log_fn, timeout=30000):
     """Entra al listado y recupera su pantalla usando el href real del menú."""
+    await traer_al_frente(page)
     enlace = page.get_by_role("link", name=nombre, exact=True)
     if await enlace.count() == 0 or not await enlace.first.is_visible():
         log_fn("Abriendo menú Artículos...")
@@ -504,20 +539,20 @@ def validar_excel_exportado(archivo: Path, nombre: str, leer_precios=None) -> No
 
 
 async def guardar_descarga_validada(download, carpeta, nombre_respaldo, log_fn,
-                                   leer_precios=None, provisional=False):
+                                   leer_precios=None):
     """Espera todos los bytes y sustituye el archivo anterior solo tras validarlo."""
     carpeta = Path(carpeta)
     carpeta.mkdir(parents=True, exist_ok=True)
     nombre = Path(download.suggested_filename or nombre_respaldo).name
     temporal = carpeta / f".mh_{uuid.uuid4().hex}.part"
-    destino = (carpeta / f".mh_{uuid.uuid4().hex}.pending") if provisional else carpeta / nombre
+    destino = carpeta / nombre
     try:
         fallo = await asyncio.wait_for(download.failure(), timeout=300)
         if fallo:
             raise RuntimeError(f"Defontana interrumpió la descarga: {fallo}")
         log_fn(f"Comprobando archivo {nombre}...")
         await asyncio.wait_for(download.save_as(str(temporal)), timeout=300)
-        validar_excel_exportado(temporal, nombre, leer_precios)
+        await en_hilo(validar_excel_exportado, temporal, nombre, leer_precios)
         os.replace(temporal, destino)
         log_fn(f"✓ Excel validado: {nombre}")
         return nombre, str(destino)
@@ -525,8 +560,13 @@ async def guardar_descarga_validada(download, carpeta, nombre_respaldo, log_fn,
         temporal.unlink(missing_ok=True)
 
 
-async def exportar_excel_pos(page, carpeta, nombre_respaldo, log_fn):
-    """Escucha la página y los popups antes de Exportar; guarda tras validar."""
+async def exportar_excel_pos(page, carpeta, nombre_respaldo, log_fn, turno=None, al_pulsar=None):
+    """Escucha la página y los popups antes de Exportar; guarda tras validar.
+
+    `turno` evita clics mientras otra pestaña se abre o se cierra, y `al_pulsar`
+    avisa que el servidor ya está generando el archivo.
+    """
+    turno = turno or asyncio.Lock()
     boton = page.get_by_role("button", name="Exportar")
     await boton.wait_for(state="visible", timeout=30000)
     recibido = asyncio.get_running_loop().create_future()
@@ -558,7 +598,12 @@ async def exportar_excel_pos(page, carpeta, nombre_respaldo, log_fn):
     page.on("popup", ventana_abierta)
     try:
         log_fn("Pulsando Exportar; esperando descarga directa o ventana de exportación...")
-        await boton.click()
+        async with turno:
+            await traer_al_frente(page)
+            # Sin esperar la respuesta: el servidor tarda y retendría el turno.
+            await boton.click(no_wait_after=True)
+        if al_pulsar:
+            al_pulsar()
         download = await asyncio.wait_for(recibido, timeout=300)
         log_fn("Descarga detectada; esperando y comprobando el Excel...")
         return await guardar_descarga_validada(download, carpeta, nombre_respaldo, log_fn)
@@ -591,7 +636,7 @@ async def asegurar_punto_ventas_abierto(context, page, log_fn):
 
 async def ir_a_importadores_mercadohouse(page, nombre_tab: str, log_fn) -> None:
     """Navega en Mercadohouse hasta Configuracion > Importadores > tab indicada."""
-    log_fn("Navegando a ConfiguraciÃ³n...")
+    log_fn("Navegando a Configuración...")
     await reintentar_accion(
         "abrir configuracion Mercadohouse",
         lambda: page.goto("https://mercadohouse.cl/dashboard/configuracion", timeout=30000),
@@ -610,28 +655,38 @@ async def ir_a_importadores_mercadohouse(page, nombre_tab: str, log_fn) -> None:
         lambda: page.get_by_role("tab", name=nombre_tab).wait_for(state="visible", timeout=15000),
         log_fn,
     )
-    log_fn("âœ“ Dentro de Importadores")
+    log_fn("✓ Dentro de Importadores")
 
     await reintentar_accion(f"click pestana {nombre_tab}", lambda: page.get_by_role("tab", name=nombre_tab).click(), log_fn)
 
 
-async def subir_archivo_mercadohouse(page, ruta_archivo: str, nombre_archivo: str, boton_carga: str, log_fn) -> None:
-    """Adjunta archivo y presiona el boton de carga en Mercadohouse."""
+async def subir_archivo_mercadohouse(page, ruta_archivo: str, nombre_archivo: str, botones, log_fn) -> None:
+    """Adjunta el archivo una vez y presiona el primer botón de carga disponible."""
+    selector = page.locator('input[type="file"]')
     await reintentar_accion(
         "esperar selector de archivo",
-        lambda: page.locator('input[type="file"]').wait_for(state="attached", timeout=15000),
+        lambda: selector.wait_for(state="attached", timeout=15000),
         log_fn,
     )
     log_fn(f"Subiendo archivo: {nombre_archivo}")
-    file_input = page.locator('input[type="file"]')
-    await reintentar_accion("adjuntar archivo", lambda: file_input.set_input_files(ruta_archivo), log_fn)
+    await reintentar_accion("adjuntar archivo", lambda: selector.set_input_files(ruta_archivo), log_fn)
     await pausa_corta(0.3)
-    log_fn("âœ“ Archivo cargado")
+    log_fn("✓ Archivo cargado")
 
-    log_fn(f"Haciendo clic en '{boton_carga}'...")
-    await reintentar_accion(f"click {boton_carga}", lambda: page.get_by_role("button", name=boton_carga).click(), log_fn)
-    await esperar_carga_ligera(page)
-    await pausa_corta(1)
+    ultimo_error = Exception("No se indicó un botón de carga")
+    for boton in botones:
+        locator = page.get_by_role("button", name=boton)
+        try:
+            await locator.wait_for(state="visible", timeout=15000 if boton == botones[-1] else 1500)
+            log_fn(f"Haciendo clic en '{boton}'...")
+            await reintentar_accion(f"click {boton}", locator.click, log_fn)
+            await esperar_carga_ligera(page)
+            await pausa_corta(1)
+            return
+        except Exception as exc:
+            ultimo_error = exc
+            log_fn(f"Botón no disponible '{boton}': {exc}")
+    raise ultimo_error
 
 
 async def esperar_confirmacion_carga_mercadohouse(page, log_fn, timeout: int = 180000) -> str:
@@ -696,10 +751,8 @@ async def esperar_confirmacion_carga_mercadohouse(page, log_fn, timeout: int = 1
                 if toast.get("estado") == "error":
                     raise Exception(f"Mercadohouse mostro aviso rojo: {mensaje}")
                 log_fn(f"Confirmacion Mercadohouse: {mensaje}")
-                await pausa_corta(2)
-                await esperar_carga_ligera(page, timeout=15000)
                 return mensaje
-            await pausa_corta(1)
+            await pausa_corta(0.25)
         raise Exception("No aparecio aviso verde de confirmacion")
     except Exception as e:
         raise Exception(f"Mercadohouse no confirmo la carga: {e}")

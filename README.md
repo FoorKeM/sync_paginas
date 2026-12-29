@@ -41,9 +41,10 @@ Python, asyncio y Playwright para controlar el navegador; Programador de tareas 
 | --- | --- |
 | [`menu.py`](menu.py) | Menú, coordinación de tareas y programación horaria. |
 | [`upload_precios.py`](upload_precios.py) | Carga de precios y lectura del resultado de importación. |
-| [`sync_articulos.py`](sync_articulos.py) | Sincronización de artículos. |
-| [`sync_precios.py`](sync_precios.py) | Sincronización de listas de precios. |
-| [`sync_packs.py`](sync_packs.py) | Operaciones con packs. |
+| [`sesion_sync.py`](sesion_sync.py) | Base común: un acceso por sistema, descargas a la vez y cargas en orden. |
+| [`sync_articulos.py`](sync_articulos.py) | Qué exportar y dónde cargar los artículos. |
+| [`sync_precios.py`](sync_precios.py) | Informe Lista de Precios del ERP y carga por sucursal. |
+| [`sync_packs.py`](sync_packs.py) | Qué exportar y dónde cargar los packs. |
 | [`tests/`](tests/) | Pruebas de configuración, menú y funciones de los flujos. |
 
 ## Preparar el entorno
