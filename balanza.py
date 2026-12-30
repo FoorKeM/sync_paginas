@@ -1,0 +1,392 @@
+"""Cambia precios en las balanzas llamando a «Cargar en LabelNet.exe».
+
+El acuerdo entre los dos programas (pedido, respuesta y estados) está en ORDENES.md
+del proyecto CARTELES. Aquí no se toma trabajo_exclusivo(): lo toma quien llama.
+"""
+
+import asyncio
+import json
+import os
+import re
+import secrets
+import subprocess
+import time
+from datetime import datetime
+from pathlib import Path
+
+import config as _cfg
+from app_paths import USER_DATA_DIR
+
+PROGRAMA_POR_OMISION = r"C:\proyectos\CARTELES\cargar-labelnet\Cargar en LabelNet.exe"
+# Opcional: {"programa": "D:\\otra\\ruta\\Cargar en LabelNet.exe"}
+CONFIG_FILE = USER_DATA_DIR / "balanza.json"
+ORDENES_DIR = USER_DATA_DIR / "ordenes_balanza"
+SUCURSAL = "LIBERTADOR"
+MAX_LINEAS = 20
+SEGUNDOS_CONSULTAR = 120
+SEGUNDOS_CAMBIAR = 600
+HORAS_REVISION = 24
+PAUSA_ESPERA = 0.5
+NOMBRES = {"fiambreria": "Fiambrería", "carniceria": "Carnicería"}
+
+# Estados en que el programa asegura que no tocó nada, aunque no detalle los artículos.
+_SIN_TOCAR = {"ocupado", "sin_pantalla", "pedido_malo", "no_disponible"}
+
+
+# ── Disponibilidad ─────────────────────────────────────────
+def ruta_programa() -> Path:
+    try:
+        ruta = json.loads(CONFIG_FILE.read_text(encoding="utf-8-sig")).get("programa")
+        if isinstance(ruta, str) and ruta.strip():
+            return Path(ruta.strip())
+    except (OSError, ValueError, AttributeError):
+        pass
+    return Path(PROGRAMA_POR_OMISION)
+
+
+def motivo_no_disponible() -> str:
+    """Texto para la persona si aquí no se pueden cambiar balanzas; vacío si se puede."""
+    activa = _cfg.sucursal_activa()
+    if activa["key"] != SUCURSAL:
+        return (f"Las balanzas son de {_cfg.SUCURSALES[SUCURSAL]['nombre']} y la sucursal "
+                f"activa es {activa['nombre']}. No se tocaron.")
+    if not ruta_programa().is_file():
+        return "Este PC no tiene el programa de balanzas. No se tocaron."
+    return ""
+
+
+# ── Llamada al programa ────────────────────────────────────
+def _entorno():
+    # Un .exe de PyInstaller deja variables propias que no deben pasar a otro programa.
+    entorno = {k: v for k, v in os.environ.items() if not k.upper().startswith("_PYI_")}
+    entorno.pop("_MEIPASS2", None)
+    return entorno
+
+
+def _abrir(orden: Path, respuesta: Path):
+    programa = ruta_programa()
+    return subprocess.Popen(
+        [str(programa), "--orden", str(orden), "--respuesta", str(respuesta)],
+        cwd=str(programa.parent), env=_entorno(), stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _borrar_ordenes_viejas():
+    limite = time.time() - 86400
+    for archivo in ORDENES_DIR.glob("*.json"):
+        try:
+            if archivo.stat().st_mtime < limite:
+                archivo.unlink()
+        except OSError:
+            pass
+
+
+def _lista(valor):
+    if isinstance(valor, str):
+        valor = [valor]
+    return [str(v) for v in valor if v] if isinstance(valor, list) else []
+
+
+def _entero(valor, omision=0):
+    try:
+        return int(valor)
+    except (TypeError, ValueError):
+        return omision
+
+
+def _fila(cruda):
+    fila = dict(cruda)
+    fila["codigo"] = str(fila.get("codigo") or "")
+    fila["nombre"] = str(fila.get("nombre") or "")
+    fila["balanza"] = str(fila.get("balanza") or "")
+    fila["plu"] = str(fila.get("plu") or "")
+    for campo, omision in (("precio_balanza", 0), ("precio_tivendo", -1), ("precio_nuevo", 0)):
+        fila[campo] = _entero(fila.get(campo), omision)
+    fila["se_puede"] = fila.get("se_puede") is True
+    fila["avisos"] = _lista(fila.get("avisos"))
+    fila["avisos_codigo"] = _lista(fila.get("avisos_codigo"))
+    return fila
+
+
+def clave(fila):
+    return fila["codigo"], fila["balanza"], fila["plu"]
+
+
+async def _ordenar(accion, articulos, tivendo, segundos, **extra):
+    """Hace un pedido y devuelve su respuesta. Nunca lanza errores del programa."""
+    motivo = motivo_no_disponible()
+    if motivo:
+        return {"estado": "no_disponible", "mensaje": motivo, "articulos": []}
+    identificador = f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(4)}"
+    orden = ORDENES_DIR / f"{identificador}-pedido.json"
+    respuesta = ORDENES_DIR / f"{identificador}-respuesta.json"
+    try:
+        ORDENES_DIR.mkdir(parents=True, exist_ok=True)
+        _borrar_ordenes_viejas()
+        orden.write_text(json.dumps({"version": 1, "accion": accion, "tivendo": tivendo,
+                                     **extra, "articulos": articulos}, ensure_ascii=False),
+                         encoding="utf-8")
+        proceso = _abrir(orden, respuesta)
+    except OSError as error:
+        orden.unlink(missing_ok=True)
+        return {"estado": "no_disponible", "articulos": [],
+                "mensaje": f"No se pudo abrir el programa de balanzas ({type(error).__name__})."}
+    limite = time.monotonic() + segundos
+    while proceso.poll() is None:
+        if time.monotonic() > limite:
+            # No se cierra: podría estar a mitad de un envío.
+            return {"estado": "sin_respuesta", "articulos": [],
+                    "mensaje": "El programa de balanzas demoró demasiado y puede seguir trabajando."}
+        await asyncio.sleep(PAUSA_ESPERA)
+    try:
+        datos = json.loads(respuesta.read_text(encoding="utf-8-sig"))
+        if not isinstance(datos, dict) or datos.get("version") != 1:
+            raise ValueError("respuesta desconocida")
+        resultado = {"estado": str(datos.get("estado") or "error"),
+                     "mensaje": str(datos.get("mensaje") or ""),
+                     "articulos": [_fila(f) for f in datos.get("articulos") or [] if isinstance(f, dict)]}
+    except (OSError, ValueError, TypeError):
+        return {"estado": "sin_respuesta", "articulos": [],
+                "mensaje": "El programa de balanzas se cerró sin responder."}
+    orden.unlink(missing_ok=True)
+    respuesta.unlink(missing_ok=True)
+    return resultado
+
+
+async def consultar(articulos, tivendo):
+    """Busca los artículos en las balanzas. Solo lee."""
+    pedido = [{"codigo": a["codigo"], "precio": a["precio"]} for a in articulos]
+    resultado = await _ordenar("consultar", pedido, tivendo, SEGUNDOS_CONSULTAR + 2 * len(pedido))
+    if resultado["estado"] != "listo" and not resultado["mensaje"]:
+        resultado["mensaje"] = "El programa de balanzas no pudo consultar."
+    return resultado
+
+
+async def cambiar(filas, tivendo, aceptar_avisos):
+    """Cambia las filas elegidas. Devuelve un resultado por cada fila pedida, siempre."""
+    pedido = [{"codigo": f["codigo"], "precio": f["precio_nuevo"], "balanza": f["balanza"],
+               "plu": f["plu"], "antes": f["precio_balanza"]} for f in filas]
+    resultado = await _ordenar("cambiar", pedido, tivendo, SEGUNDOS_CAMBIAR + 10 * len(pedido),
+                               aceptar_avisos=aceptar_avisos)
+    recibidas = {clave(f): f for f in resultado["articulos"]}
+    completas = []
+    for fila in filas:
+        recibida = dict(recibidas.get(clave(fila)) or {})
+        if recibida.get("resultado") not in ("ok", "sin_enviar", "incierto", "rechazado"):
+            # Sin dato claro se supone lo peor: que quizá se envió.
+            recibida["resultado"] = ("sin_enviar" if resultado["estado"] in _SIN_TOCAR else "incierto")
+        if recibida.get("tivendo") not in ("ok", "ya_estaba", "fallo", "no_pedido"):
+            recibida["tivendo"] = ("no_pedido" if not tivendo or resultado["estado"] in _SIN_TOCAR
+                                   else "sin_dato")
+        if tivendo and recibida["tivendo"] == "no_pedido" and recibida["resultado"] in ("sin_enviar", "rechazado"):
+            recibida["tivendo"] = "no_tocado"
+        completas.append({**fila, "resultado": recibida["resultado"], "tivendo": recibida["tivendo"],
+                          "detalle": str(recibida.get("detalle") or resultado["mensaje"] or "")})
+    resultado["articulos"] = completas
+    return resultado
+
+
+# ── Lo que escribe la persona ──────────────────────────────
+def leer_lineas(texto):
+    """Convierte «00469 7840» (una línea por producto) en artículos. ValueError si algo no sirve."""
+    vistos = {}
+    for linea in (l.strip() for l in texto.splitlines()):
+        if not linea:
+            continue
+        partes = re.fullmatch(r"(\d{1,5})[\s:;=-]+\$?\s*(\d{1,3}(?:\.\d{3})+|\d+)", linea)
+        if not partes or not int(partes[1]):
+            raise ValueError(f"No entendí «{linea[:60]}». Escribe código y precio, por ejemplo: 00469 7840")
+        codigo, precio = partes[1].zfill(5), int(partes[2].replace(".", ""))
+        if not 10 <= precio <= 999999:
+            raise ValueError(f"El precio de {codigo} no sirve: {partes[2]}")
+        if vistos.get(codigo, precio) != precio:
+            raise ValueError(f"El código {codigo} está dos veces con precios distintos.")
+        vistos[codigo] = precio
+    if not vistos:
+        raise ValueError("Escribe al menos un código y su precio, por ejemplo: 00469 7840")
+    if len(vistos) > MAX_LINEAS:
+        raise ValueError(f"Son demasiados productos. Envía hasta {MAX_LINEAS} por vez.")
+    return [{"codigo": c, "precio": p} for c, p in vistos.items()]
+
+
+def solo_codigos_de_balanza(precios):
+    """De {código: precio} deja los que podrían ser de balanza (hasta 5 números)."""
+    elegidos, cortos = {}, set()
+    for codigo, precio in precios.items():
+        codigo = str(codigo).strip()
+        if re.fullmatch(r"\d{1,5}", codigo) and int(codigo) and 10 <= precio <= 999999:
+            completo = codigo.zfill(5)
+            # «469» podría ser otro producto que «00469»: se marca para que lo mire una persona.
+            if codigo == completo:
+                cortos.discard(completo)
+            elif completo in elegidos:
+                continue
+            else:
+                cortos.add(completo)
+            elegidos[completo] = precio
+    return [{"codigo": c, "precio": p, **({"corto": True} if c in cortos else {})}
+            for c, p in elegidos.items()]
+
+
+# ── Textos ─────────────────────────────────────────────────
+def pesos(valor):
+    return "$" + f"{valor:,}".replace(",", ".")
+
+
+def lugar(fila):
+    return f"{NOMBRES.get(fila['balanza'], fila['balanza'])}, PLU {fila['plu']}"
+
+
+def _precio_tivendo(valor):
+    return pesos(valor) if valor > 0 else "no está" if valor == 0 else "no respondió"
+
+
+def avisos_visibles(fila, omitir=()):
+    if len(fila["avisos"]) != len(fila["avisos_codigo"]):
+        return fila["avisos"]
+    return [t for t, c in zip(fila["avisos"], fila["avisos_codigo"]) if c not in omitir]
+
+
+def lineas_fila(fila, omitir_avisos=()):
+    return [f"{fila['codigo']} {fila['nombre'] or 'Sin nombre'}",
+            lugar(fila),
+            f"Balanza {pesos(fila['precio_balanza'])} · Tivendo {_precio_tivendo(fila['precio_tivendo'])}",
+            f"Nuevo: {pesos(fila['precio_nuevo'])}",
+            *(f"⚠️ {aviso}" for aviso in avisos_visibles(fila, omitir_avisos))]
+
+
+def linea_resultado(fila):
+    texto = f"{fila['codigo']} {fila['nombre']} ({lugar(fila)}): "
+    resultado, tivendo = fila["resultado"], fila["tivendo"]
+    detalle = f" {fila['detalle']}" if fila["detalle"] else ""
+    if resultado == "ok":
+        linea = f"✅ {texto}{pesos(fila['precio_nuevo'])} en la balanza"
+        return linea + (" y en Tivendo." if tivendo in ("ok", "ya_estaba") else ".")
+    if resultado == "incierto":
+        linea = (f"⚠️ {texto}NO SE SABE si la balanza recibió {pesos(fila['precio_nuevo'])}. "
+                 "Imprime una etiqueta para comprobarlo; no lo repitas sin revisar.")
+        if tivendo == "sin_dato":
+            linea += " Revisa también el precio en Tivendo."
+        return linea + detalle
+    linea = f"❌ {texto}la balanza no se cambió."
+    if tivendo in ("ok", "ya_estaba"):
+        linea += " Tivendo sí quedó con el precio nuevo."
+    elif tivendo in ("fallo", "no_tocado"):
+        linea += " Tivendo tampoco."
+    return linea + detalle
+
+
+# ── Precios ya subidos con Excel ───────────────────────────
+def _decidir(filas):
+    """Separa por código: qué se cambia solo, qué ya está y qué debe mirar una persona."""
+    por_codigo = {}
+    for fila in filas:
+        if fila["balanza"]:  # sin balanza: no es un producto de estas balanzas
+            por_codigo.setdefault(fila["codigo"], []).append(fila)
+    cambiar_solo, ya_estaban, revisar = [], [], []
+    for grupo in por_codigo.values():
+        if all(f["se_puede"] and f["precio_balanza"] == f["precio_nuevo"]
+               and "sin_confirmar" not in f["avisos_codigo"]
+               and "falta_precio" not in f["avisos_codigo"] for f in grupo):
+            ya_estaban += grupo
+            continue
+        fila = grupo[0]
+        # distinto_tivendo es normal recién subido; sin_confirmar obliga a enviarlo igual.
+        serios = set(fila["avisos_codigo"]) - {"distinto_tivendo", "sin_confirmar"}
+        salto = (abs(fila["precio_nuevo"] - fila["precio_balanza"]) > 0.3 * fila["precio_balanza"])
+        desconocido = len(fila["avisos"]) != len(fila["avisos_codigo"])
+        if len(grupo) == 1 and fila["se_puede"] and not serios and not salto and not desconocido:
+            cambiar_solo.append(fila)
+        else:
+            revisar += grupo
+    return cambiar_solo, ya_estaban, revisar
+
+
+async def cambiar_subidos(articulos, avance=lambda _texto: None, resumen=None):
+    """Lleva a las balanzas precios que ya están en Tivendo. Lo dudoso no se cambia.
+
+    `resumen` se va completando para que quien llama sepa qué alcanzó a pasar si se cancela.
+    """
+    resumen = {} if resumen is None else resumen
+    resumen.update({"ok": False, "ya_estaban": [], "hechos": [], "revisar": [],
+                    "pendientes": [], "mensaje": ""})
+    avance("Buscando los productos")
+    consulta = await consultar(articulos, tivendo=False)
+    if consulta["estado"] != "listo":
+        resumen["mensaje"] = consulta["mensaje"]
+        resumen["pendientes"] = list(articulos)
+        return resumen
+    seguros, resumen["ya_estaban"], resumen["revisar"] = _decidir(consulta["articulos"])
+    pedidos = {a["codigo"]: a["precio"] for a in articulos}
+    cortos = {a["codigo"] for a in articulos if a.get("corto")}
+    distintos = [f for f in seguros
+                 if f["codigo"] in cortos or pedidos.get(f["codigo"]) != f["precio_nuevo"]]
+    for fila in distintos:
+        fila["avisos"] = fila["avisos"] + ["El código del Excel no venía completo"
+                                           if fila["codigo"] in cortos else "El precio no calza con el pedido"]
+        fila["avisos_codigo"] = fila["avisos_codigo"] + ["otro"]
+    resumen["revisar"] += distintos
+    seguros = [f for f in seguros if f not in distintos]
+    if seguros:
+        avance(f"Cambiando {len(seguros)} precio(s)")
+        # Mientras no haya respuesta, el resultado de estos es incierto.
+        resumen["hechos"] = [{**f, "resultado": "incierto", "tivendo": "no_pedido",
+                              "detalle": "Se interrumpió la espera."} for f in seguros]
+        resumen["hechos"] = (await cambiar(seguros, tivendo=False, aceptar_avisos=False))["articulos"]
+    codigos = [f["codigo"] for f in resumen["revisar"]]
+    codigos += [f["codigo"] for f in resumen["hechos"] if f["resultado"] in ("sin_enviar", "rechazado")]
+    resumen["pendientes"] = [{"codigo": c, "precio": pedidos[c]} for c in dict.fromkeys(codigos) if c in pedidos]
+    resumen["ok"] = (not resumen["revisar"]
+                     and all(f["resultado"] == "ok" for f in resumen["hechos"]))
+    return resumen
+
+
+def lineas_subidos(resumen):
+    """Detalle para Telegram; vacío si ningún precio era de balanza."""
+    if resumen.get("nota"):  # aquí no hay balanzas que cambiar
+        return [f"ℹ️ {resumen['nota']}"]
+    if "hechos" not in resumen:
+        return []
+    if resumen["mensaje"]:
+        return [f"❌ Balanzas: {resumen['mensaje']} No se cambió ningún precio en ellas."]
+    lineas = [linea_resultado(f) for f in resumen["hechos"]]
+    if resumen["ya_estaban"]:
+        lineas.append(f"Ya tenían el precio: {len(resumen['ya_estaban'])}.")
+    for fila in resumen["revisar"]:
+        avisos = ". ".join(avisos_visibles(fila, ("distinto_tivendo",))) or "Hay que revisarlo"
+        lineas.append(f"⚠️ {fila['codigo']} {fila['nombre']} ({lugar(fila)}): sin cambiar, "
+                      f"{pesos(fila['precio_balanza'])} → {pesos(fila['precio_nuevo'])}. {avisos}.")
+    return ["Balanzas:", *lineas] if lineas else []
+
+
+# ── Pendientes para confirmar por Telegram ─────────────────
+def _archivo_revision(identificador):
+    return ORDENES_DIR / f"revision-{identificador}.dat"
+
+
+def guardar_revision(articulos):
+    """El ciclo programado es otro proceso: deja en disco lo que el bot debe preguntar."""
+    ORDENES_DIR.mkdir(parents=True, exist_ok=True)
+    for archivo in ORDENES_DIR.glob("revision-*.dat"):
+        try:
+            if archivo.stat().st_mtime < time.time() - HORAS_REVISION * 3600:
+                archivo.unlink()
+        except OSError:
+            pass
+    identificador = secrets.token_hex(4)
+    _archivo_revision(identificador).write_text(json.dumps(
+        {"vence": time.time() + HORAS_REVISION * 3600, "articulos": articulos}), encoding="utf-8")
+    return identificador
+
+
+def tomar_revision(identificador):
+    """Entrega los artículos una sola vez; None si ya se usó o venció."""
+    if not re.fullmatch(r"[0-9a-f]{8}", identificador):
+        return None
+    archivo = _archivo_revision(identificador)
+    try:
+        datos = json.loads(archivo.read_text(encoding="utf-8"))
+        archivo.unlink()
+        return datos["articulos"] if datos["vence"] > time.time() else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None

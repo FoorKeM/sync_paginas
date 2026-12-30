@@ -14,6 +14,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
+import balanza
 from app_paths import USER_DATA_DIR
 from trabajo_lock import configuracion_telegram_exclusiva
 
@@ -26,6 +27,7 @@ STOP_FILE = USER_DATA_DIR / "telegram_detener.json"
 LOG_FILE = USER_DATA_DIR / "telegram_bot.log"
 ARCHIVOS_DIR = USER_DATA_DIR / "telegram_precios"
 MAX_EXCEL_BYTES = 20 * 1024 * 1024
+SEGUNDOS_CONFIRMAR_BALANZA = 600
 COMMANDS = {
     "articulos": ("Sync Artículos", "articulos"),
     "packs": ("Sync Packs", "packs"),
@@ -254,6 +256,7 @@ def teclado():
         [{"text": "8. Completo manual (Excel)", "callback_data": "excel_completo"}],
         [{"text": "9. Programar precios (Excel)", "callback_data": "excel_programar"}],
         [{"text": "10. Ajustar stock negativo", "callback_data": "stock_negativo"}],
+        [{"text": "Cambiar precio balanza", "callback_data": "balanza"}],
         [{"text": "Ver estado", "callback_data": "estado"}],
         [{"text": "Configuración", "callback_data": "configuracion"}],
     ]}
@@ -289,6 +292,48 @@ def texto_menu():
     import config as sucursales
     return (f"Sucursal: {sucursales.sucursal_activa()['nombre']}\n"
             "Elige qué quieres hacer con MHSync:")
+
+
+def partir_mensaje(lineas, max_caracteres=3900):
+    """Conserva todas las filas de una lista larga dentro del límite de Telegram."""
+    mensajes = []
+    actual = []
+    largo = 0
+    for linea in lineas:
+        while len(linea) > max_caracteres:
+            if actual:
+                mensajes.append("\n".join(actual))
+                actual, largo = [], 0
+            mensajes.append(linea[:max_caracteres])
+            linea = linea[max_caracteres:]
+        if largo + len(linea) + 1 > max_caracteres and actual:
+            mensajes.append("\n".join(actual))
+            actual, largo = [], 0
+        actual.append(linea)
+        largo += len(linea) + 1
+    if actual:
+        mensajes.append("\n".join(actual))
+    return mensajes
+
+
+def _boton_revisar_balanza(articulos):
+    identificador = balanza.guardar_revision(articulos)
+    return {"inline_keyboard": [[{"text": "Revisar balanza",
+                                  "callback_data": f"balanza_revisar:{identificador}"}]]}
+
+
+async def avisar_revision_balanza(articulos):
+    """Ofrece confirmar por Telegram los precios que no se cambiaron solos en la balanza."""
+    config = cargar_config()
+    if not config or not articulos:
+        return False
+    cantidad = "1 código" if len(articulos) == 1 else f"{len(articulos)} códigos"
+    texto = f"Falta revisar la balanza ({cantidad})."
+    if config.get("modo") == "avisos":  # el bot está en otro PC: aquí nadie recibiría el botón
+        return await enviar(texto + " Hazlo con el programa de balanzas de este PC.", config)
+    return await enviar(f"PC: {socket.gethostname()}\n{texto} Puedes hacerlo desde aquí "
+                        f"durante {balanza.HORAS_REVISION} horas.",
+                        config, botones=_boton_revisar_balanza(articulos))
 
 
 async def enviar(texto, config=None, botones=False):
@@ -483,7 +528,8 @@ async def configurar_solo_avisos(leer_token, leer_id):
 class Bot:
     def __init__(self, config, ejecutar, debe_detener=None,
                  actualizar_credenciales=None, cambiar_sucursal=None, ejecutar_excel=None,
-                 programar_excel=None, ejecutar_stock=None):
+                 programar_excel=None, ejecutar_stock=None,
+                 consultar_balanza=None, cambiar_balanza=None):
         self.config = config
         self.ejecutar = ejecutar
         self.offset = config.get("offset")
@@ -498,6 +544,9 @@ class Bot:
         self.edicion = None
         self.excel_pendiente = None
         self.stock_pendiente = None
+        self.consultar_balanza = consultar_balanza
+        self.cambiar_balanza = cambiar_balanza
+        self.balanzas = {}  # user_id -> pedido de balanza que espera a esa persona
 
     def parar(self):
         self.detener.set()
@@ -561,6 +610,212 @@ class Bot:
             except Exception:
                 asyncio.create_task(self._respuesta_a(chat_id, "El ajuste falló. Revisa el diagnóstico en el PC."))
         self.trabajo.add_done_callback(terminado)
+
+    # ── Precios de balanza ─────────────────────────────────
+    async def _responder_lineas(self, chat_id, lineas, botones=None):
+        """Envía todas las líneas; los botones van en el último mensaje."""
+        partes = partir_mensaje(lineas)
+        for numero, parte in enumerate(partes, 1):
+            for intento in range(3):
+                try:
+                    await self._respuesta_a(chat_id, parte, botones if numero == len(partes) else None)
+                    break
+                except RuntimeError:
+                    if intento == 2:
+                        raise
+                    await asyncio.sleep(2)
+
+    async def _balanza_libre(self, chat_id):
+        motivo = ("Cambiar precios de balanza no está disponible en este bot."
+                  if not self.consultar_balanza or not self.cambiar_balanza
+                  else balanza.motivo_no_disponible())
+        if not motivo and self.trabajo and not self.trabajo.done():
+            motivo = "Ya hay una tarea en curso. Espera a que termine."
+        if motivo:
+            await self._respuesta_a(chat_id, motivo)
+        return not motivo
+
+    def _esperar_balanza(self, chat_id, user_id, etapa, **datos):
+        pendiente = {"id": secrets.token_hex(4), "chat_id": chat_id, "etapa": etapa,
+                     "vence": time.time() + SEGUNDOS_CONFIRMAR_BALANZA, **datos}
+        self.balanzas[user_id] = pendiente
+        return pendiente
+
+    def _trabajar_balanza(self, chat_id, trabajo):
+        self.trabajo = asyncio.create_task(trabajo)
+
+        def terminado(tarea):
+            if tarea.cancelled() or tarea.exception():
+                asyncio.create_task(self._respuesta_a(
+                    chat_id, "❌ El trabajo con la balanza se interrumpió. "
+                             "Revisa el PC y una etiqueta antes de repetir."))
+
+        self.trabajo.add_done_callback(terminado)
+
+    async def _balanza_consultar(self, chat_id, user_id, articulos, tivendo,
+                                 revision=False, confirmadas=None):
+        """Busca los productos y pregunta. `confirmadas`: filas que ya se aceptaron y se reintentan."""
+        consulta = await self.consultar_balanza(articulos, tivendo)
+        if consulta["estado"] != "listo":
+            botones = None
+            if revision:
+                botones = _boton_revisar_balanza(articulos)
+            elif confirmadas:
+                pendiente = self._esperar_balanza(chat_id, user_id, "reintentar", filas=confirmadas)
+                botones = self._boton_reintentar(pendiente)
+            await self._responder_lineas(chat_id, [f"❌ {consulta['mensaje']}"], botones)
+            return
+        filas = consulta["articulos"]
+        if confirmadas:
+            aceptadas = {balanza.clave(f): f for f in confirmadas}
+            filas = [f for f in filas if balanza.clave(f) in aceptadas]
+            normales = {"distinto_tivendo", "ya_tiene", "sin_confirmar", "varios_lugares"}
+            if len(filas) == len(aceptadas) and all(
+                    f["se_puede"]
+                    and f["precio_balanza"] == aceptadas[balanza.clave(f)]["precio_balanza"]
+                    and f["precio_nuevo"] == aceptadas[balanza.clave(f)]["precio_nuevo"]
+                    and set(f["avisos_codigo"]) - normales
+                    <= set(aceptadas[balanza.clave(f)]["avisos_codigo"])
+                    for f in filas):
+                await self._balanza_cambiar(chat_id, user_id, filas, tivendo)
+                return
+        grupos = {}
+        for fila in filas:
+            if fila["se_puede"] and fila["balanza"]:
+                grupos.setdefault(balanza.clave(fila) if confirmadas else fila["codigo"], []).append(fila)
+        no_se_puede = [f"• {f['codigo']} {f['nombre']}: {'. '.join(f['avisos']) or 'no se puede cambiar'}"
+                       for f in filas if not (f["se_puede"] and f["balanza"])]
+        if not grupos:
+            await self._responder_lineas(chat_id, ["No hay nada que cambiar en las balanzas.", *no_se_puede])
+            return
+        await self._balanza_preguntar(chat_id, user_id, {
+            "tivendo": tivendo, "no_se_puede": no_se_puede,
+            "filas": [g[0] for g in grupos.values() if len(g) == 1],
+            "dudas": [g for g in grupos.values() if len(g) > 1]})
+
+    async def _balanza_preguntar(self, chat_id, user_id, datos):
+        """Primero aclara los códigos que están en varios lugares; después pide confirmar."""
+        if datos["dudas"]:
+            pendiente = self._esperar_balanza(chat_id, user_id, "elegir", **datos)
+            grupo = datos["dudas"][0]
+            lineas = [f"{grupo[0]['codigo']} está en {len(grupo)} lugares. ¿Cuál cambio?"]
+            for fila in grupo:
+                lineas += ["", *balanza.lineas_fila(fila, ("varios_lugares",))]
+            base = f"balanza_elegir:{pendiente['id']}:"
+            botones = [[{"text": balanza.lugar(f), "callback_data": f"{base}{n}"}]
+                       for n, f in enumerate(grupo)]
+            botones.append([{"text": "Ambos" if len(grupo) == 2 else "Todos",
+                             "callback_data": f"{base}todos"}])
+        else:
+            pendiente = self._esperar_balanza(chat_id, user_id, "confirmar", **datos)
+            lineas = ["Revisa antes de confirmar:"]
+            for fila in datos["filas"]:
+                lineas += ["", *balanza.lineas_fila(fila, ("varios_lugares",))]
+            if datos["no_se_puede"]:
+                lineas += ["", "No se cambiarán:", *datos["no_se_puede"]]
+            lineas += ["", ("Se cambiará en Tivendo y en la balanza."
+                            if datos["tivendo"] else "Se cambiará solo en la balanza.")
+                       + " Nadie debe usar el PC mientras trabaja."]
+            botones = [[{"text": "Confirmar", "callback_data": f"balanza_confirmar:{pendiente['id']}"}]]
+        botones[-1].append({"text": "Cancelar", "callback_data": f"balanza_cancelar:{pendiente['id']}"})
+        await self._responder_lineas(chat_id, lineas, {"inline_keyboard": botones})
+
+    @staticmethod
+    def _boton_reintentar(pendiente):
+        return {"inline_keyboard": [[{"text": "Reintentar balanza",
+                                      "callback_data": f"balanza_reintentar:{pendiente['id']}"}]]}
+
+    async def _balanza_cambiar(self, chat_id, user_id, filas, tivendo):
+        resultado = await self.cambiar_balanza(filas, tivendo)
+        hechas = resultado["articulos"]
+        lineas = [balanza.linea_resultado(f) for f in hechas]
+        if any(f["tivendo"] == "ok" for f in hechas):
+            lineas.append("Para llevarlo a Mercadohouse, usa «Precios».")
+        # Solo la balanza, y solo si es seguro que no recibió nada.
+        reintentar = [f for f in hechas if f["resultado"] in ("sin_enviar", "rechazado")
+                      and (not tivendo or f["tivendo"] in ("ok", "ya_estaba"))]
+        botones = None
+        if reintentar:
+            botones = self._boton_reintentar(
+                self._esperar_balanza(chat_id, user_id, "reintentar", filas=reintentar))
+        await self._responder_lineas(chat_id, lineas, botones)
+
+    async def _procesar_balanza(self, clave, chat_id, user_id):
+        accion, _, resto = clave.partition(":")
+        if accion == "balanza":
+            self.balanzas.pop(user_id, None)
+            if await self._balanza_libre(chat_id):
+                self._esperar_balanza(chat_id, user_id, "texto")
+                await self._respuesta_a(chat_id, "Escribe código y precio, un producto por línea. "
+                                                 "Por ejemplo:\n00469 7840\n\nPara salir: /cancelar")
+            return
+        if accion == "balanza_revisar":
+            if not await self._balanza_libre(chat_id):
+                return
+            articulos = balanza.tomar_revision(resto)
+            if not articulos:
+                await self._respuesta_a(chat_id, "Esa revisión ya se usó o venció.")
+                return
+            self.balanzas.pop(user_id, None)
+            self._trabajar_balanza(chat_id, self._balanza_consultar(
+                chat_id, user_id, articulos, tivendo=False, revision=True))
+            return
+        identificador, _, eleccion = resto.partition(":")
+        pendiente = self.balanzas.get(user_id)
+        etapa = {"balanza_elegir": "elegir", "balanza_confirmar": "confirmar",
+                 "balanza_reintentar": "reintentar"}.get(accion)
+        if (not pendiente or pendiente["id"] != identificador or pendiente["chat_id"] != chat_id
+                or (accion != "balanza_cancelar" and pendiente["etapa"] != etapa)):
+            await self._respuesta_a(chat_id, "Esta confirmación no está activa para tu cuenta.")
+            return
+        if accion == "balanza_cancelar":
+            self.balanzas.pop(user_id)
+            await self._respuesta_a(chat_id, "Cancelado. No se cambió ningún precio.")
+            return
+        if pendiente["vence"] < time.time():
+            self.balanzas.pop(user_id)
+            await self._respuesta_a(chat_id, "La confirmación venció. No se cambió nada; pídelo de nuevo.")
+            return
+        if accion == "balanza_elegir":
+            grupo = pendiente["dudas"][0]
+            if eleccion != "todos" and not (eleccion.isdecimal() and int(eleccion) < len(grupo)):
+                return
+            elegidas = grupo if eleccion == "todos" else [grupo[int(eleccion)]]
+            await self._balanza_preguntar(chat_id, user_id, {
+                "tivendo": pendiente["tivendo"], "no_se_puede": pendiente["no_se_puede"],
+                "filas": pendiente["filas"] + elegidas, "dudas": pendiente["dudas"][1:]})
+            return
+        if not await self._balanza_libre(chat_id):
+            return
+        self.balanzas.pop(user_id)
+        filas = pendiente["filas"]
+        if accion == "balanza_reintentar":
+            articulos = list({f["codigo"]: {"codigo": f["codigo"], "precio": f["precio_nuevo"]}
+                              for f in filas}.values())
+            await self._respuesta_a(chat_id, "Reintentando solo la balanza. Te avisaré al terminar.")
+            self._trabajar_balanza(chat_id, self._balanza_consultar(
+                chat_id, user_id, articulos, tivendo=False, confirmadas=filas))
+            return
+        await self._respuesta_a(chat_id, "Confirmado. Demora un par de minutos; te avisaré al terminar.")
+        self._trabajar_balanza(chat_id, self._balanza_cambiar(
+            chat_id, user_id, filas, pendiente["tivendo"]))
+
+    async def _balanza_texto(self, texto, chat_id, user_id):
+        pendiente = self.balanzas[user_id]
+        if pendiente["vence"] < time.time():
+            self.balanzas.pop(user_id)
+            await self._respuesta_a(chat_id, "Pasó mucho tiempo. Elige de nuevo «Cambiar precio balanza» en /menu.")
+            return
+        try:
+            articulos = balanza.leer_lineas(texto)
+        except ValueError as error:
+            await self._respuesta_a(chat_id, f"❌ {error}")
+            return
+        if not await self._balanza_libre(chat_id):
+            return
+        self.balanzas.pop(user_id)
+        self._trabajar_balanza(chat_id, self._balanza_consultar(
+            chat_id, user_id, articulos, tivendo=True))
 
     async def _iniciar(self, clave):
         if self.trabajo and not self.trabajo.done():
@@ -788,6 +1043,21 @@ class Bot:
                 and self.stock_pendiente["user_id"] == sender.get("id")
                 and not self.stock_pendiente["future"].done()):
             self.stock_pendiente["future"].set_result(False)
+        if callback and clave.partition(":")[0] in (
+                "balanza", "balanza_revisar", "balanza_elegir", "balanza_confirmar",
+                "balanza_cancelar", "balanza_reintentar"):
+            if clave == "balanza":
+                self.edicion = None
+                self._cancelar_excel()
+            await self._procesar_balanza(clave, chat["id"], sender["id"])
+            return
+        if ((clave in ("cancelar", "menu") or (callback and clave != "estado"))
+                and self.balanzas.get(sender.get("id"), {}).get("etapa") != "reintentar"):
+            self.balanzas.pop(sender.get("id"), None)  # eligió otra cosa
+        elif (not callback and message.get("text")
+                and self.balanzas.get(sender.get("id"), {}).get("etapa") == "texto"):
+            await self._balanza_texto(texto, chat["id"], sender["id"])
+            return
         if message.get("document"):
             if self.edicion:
                 await self._respuesta("Termina o cancela la edición de credenciales antes de enviar un Excel.")

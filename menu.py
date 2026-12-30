@@ -21,6 +21,7 @@ from datetime import datetime, date
 from app_paths import APP_DIR, RUNTIME_DIR, USER_DATA_DIR, configure_console_encoding, configure_playwright_browsers, runtime_path
 from utils import ErrorAccesoDefontana, ErrorCredenciales, crear_pagina_trabajo, login_tivendo, login_mercadohouse
 from trabajo_lock import bot_exclusivo, trabajo_exclusivo
+import balanza
 import telegram_bot
 
 HERE = APP_DIR
@@ -290,30 +291,12 @@ MAX_REINTENTOS = 3
 ESPERA_REINTENTO = 30  # segundos entre reintentos
 _fuente_cancelada = False
 _resultados_operacion = None
+_resumen_balanza = None
 _ultimo_error_fuente = ""
 _bot_activo = False
 
 
-def _partir_mensaje_telegram(lineas, max_caracteres=3900):
-    """Conserva todas las filas de una lista larga dentro del límite de Telegram."""
-    mensajes = []
-    actual = []
-    largo = 0
-    for linea in lineas:
-        while len(linea) > max_caracteres:
-            if actual:
-                mensajes.append("\n".join(actual))
-                actual, largo = [], 0
-            mensajes.append(linea[:max_caracteres])
-            linea = linea[max_caracteres:]
-        if largo + len(linea) + 1 > max_caracteres and actual:
-            mensajes.append("\n".join(actual))
-            actual, largo = [], 0
-        actual.append(linea)
-        largo += len(linea) + 1
-    if actual:
-        mensajes.append("\n".join(actual))
-    return mensajes
+_partir_mensaje_telegram = telegram_bot.partir_mensaje
 
 
 def _lineas_precios_programados(resumen, solo_rechazados=False):
@@ -375,7 +358,7 @@ def _lineas_precios_sin_confirmar():
 
 async def ejecutar_operacion(nombre, fn, origen="Menú"):
     """Registra y comunica un resultado final de una operación, una sola vez."""
-    global _resultados_operacion, _fuente_cancelada
+    global _resultados_operacion, _fuente_cancelada, _resumen_balanza
     with trabajo_exclusivo() as libre:
         if not libre:
             texto = f"⚠️ {nombre}: ya hay otra sincronización en este PC. No se inició."
@@ -387,6 +370,7 @@ async def ejecutar_operacion(nombre, fn, origen="Menú"):
             return False
         anterior = _resultados_operacion
         _resultados_operacion = []
+        _resumen_balanza = None
         _fuente_cancelada = False
         telegram_bot.guardar_estado("En curso", tarea=nombre, origen=origen)
         try:
@@ -396,6 +380,10 @@ async def ejecutar_operacion(nombre, fn, origen="Menú"):
             ok = bool(resultado) if resultado is not None else bool(pasos) and all(p["ok"] for p in pasos)
             if _fuente_cancelada:
                 ok = False
+            # Los precios ya quedaron en Tivendo y Mercadohouse; solo falló la balanza.
+            solo_balanza = (not ok and not _fuente_cancelada
+                            and any(p.get("balanza") for p in pasos)
+                            and all(p["ok"] for p in pasos if not p.get("balanza")))
             es_ajuste_stock = nombre == "Ajustar Stock Negativo" and _tiene_stock_negativo
             if es_ajuste_stock and not ok and stock_negativo.ULTIMO_GUARDADO_INCIERTO:
                 estado = "Sin confirmar"
@@ -412,6 +400,12 @@ async def ejecutar_operacion(nombre, fn, origen="Menú"):
                 lineas = [f"{'✅' if ok else '❌'} MHSync — {nombre}: {estado.lower()}."]
             if origen == "Programado" and ok:
                 lineas = ["✅ MHSync — cambio de precios programado completado con éxito."]
+            if solo_balanza:
+                estado = "Falta la balanza"
+                lineas = [f"⚠️ MHSync — {nombre}: los precios se subieron y sincronizaron, "
+                          "pero falta revisar la balanza."]
+                if "--shutdown" in sys.argv:
+                    lineas.append("El PC no se apagará.")
             for paso in pasos:
                 detalle = f" — {paso['detalle']}" if paso.get("detalle") and not paso["ok"] else ""
                 lineas.append(f"{'✅' if paso['ok'] else '❌'} {paso['nombre']}{detalle}")
@@ -428,17 +422,23 @@ async def ejecutar_operacion(nombre, fn, origen="Menú"):
                     lineas.extend(_lineas_precios_programados(resumen, solo_rechazados=True))
                 elif resumen.get("filas_precios"):
                     lineas.append("")
-                    if not ok:
+                    if not ok and not solo_balanza:
                         lineas.append("Tivendo aceptó los precios, pero otra etapa del ciclo falló.")
                     lineas.extend(_lineas_precios_programados(resumen))
                 elif not ok:
                     lineas.append("")
                     lineas.extend(_lineas_precios_sin_confirmar())
+            if _resumen_balanza:
+                detalle_balanza = balanza.lineas_subidos(_resumen_balanza)
+                if detalle_balanza:
+                    lineas += ["", *detalle_balanza]
             mensaje = "\n".join(lineas)
             telegram_bot.guardar_estado(estado, tarea=nombre, detalle=mensaje, origen=origen)
             try:
                 for parte in _partir_mensaje_telegram(lineas):
                     await telegram_bot.enviar(parte)
+                if _resumen_balanza and _resumen_balanza["pendientes"]:
+                    await telegram_bot.avisar_revision_balanza(_resumen_balanza["pendientes"])
             except Exception as exc:
                 print(f"  ⚠️ No se pudo enviar aviso a Telegram: {type(exc).__name__}")
             return ok
@@ -752,12 +752,63 @@ async def run_stock_negativo(permitir_correccion=True, confirmar_fn=None):
     return ok
 
 
+async def _actualizar_balanzas(articulos):
+    """Lleva a las balanzas los precios que Tivendo confirmó en esta corrida.
+
+    Devuelve [(nombre, ok)], vacío si no había nada que hacer en las balanzas.
+    """
+    global _resumen_balanza
+    if not articulos:
+        return []
+    titulo("BALANZAS — Fiambrería y Carnicería")
+    motivo = balanza.motivo_no_disponible()
+    if motivo:  # otra sucursal o PC sin el programa: se avisa, pero no es una falla
+        print(f"  ℹ️   {motivo}")
+        _resumen_balanza = {"nota": motivo, "pendientes": []}
+        return []
+    resumen = _resumen_balanza = {}
+
+    async def correr():
+        try:
+            await balanza.cambiar_subidos(
+                articulos, lambda etapa: telegram_bot.actualizar_etapa("Balanzas", etapa), resumen)
+        except Exception as error:
+            # Nunca se repite solo: podría haber un envío a medias.
+            print(f"  ❌  Balanzas: {type(error).__name__}")
+            resumen["ok"] = False
+            if not resumen.get("hechos"):
+                resumen["mensaje"] = f"No se pudo trabajar con ellas ({type(error).__name__})."
+
+    detalles = []
+
+    def detallar(terminado):
+        lineas = balanza.lineas_subidos(resumen)
+        for linea in lineas:
+            print(f"  {linea}")
+        if lineas or not terminado:
+            detalles.append({"nombre": "Balanzas", "ok": bool(terminado and resumen["ok"]),
+                             "balanza": True,
+                             "detalle": "hay precios por revisar" if terminado else "Cancelado"})
+        else:
+            print("  Ningún precio era de balanza.")
+        return detalles
+
+    terminado = await ejecutar_con_reintentos("Balanzas", lambda: True, correr, detallar=detallar)
+    if _resultados_operacion is None:
+        detallar(terminado)
+    return [(d["nombre"], d["ok"]) for d in detalles]
+
+
 # ── Ciclo completo ─────────────────────────────────────────
 async def run_completo():
+    global _resumen_balanza
     titulo("CICLO COMPLETO  1 ➜ 2 ➜ 4 ➜ 3", depende_sucursal=True)
     inicio = datetime.now()
     resultados = [("Upload Precios → Tivendo POS", await run_upload())]
     subio_precios = resultados[0][1]
+    # La sincronización vacía esta lista: se guarda antes lo que Tivendo aceptó.
+    para_balanza = (balanza.solo_codigos_de_balanza(upload_precios.ULTIMOS_PRECIOS_CONFIRMADOS)
+                    if _tiene_upload and not _fuente_cancelada else [])
     if _fuente_cancelada:
         print("  Actualización cancelada; se conservan los pasos completados.")
     elif subio_precios:
@@ -769,6 +820,11 @@ async def run_completo():
         if _resultados_operacion is not None:
             _resultados_operacion.append({"nombre": "Sync Precios", "ok": False,
                                           "detalle": "Omitido: Upload Precios falló"})
+    if not _fuente_cancelada:
+        resultados += await _actualizar_balanzas(para_balanza)
+    elif para_balanza:
+        _resumen_balanza = {"nota": "Las balanzas no se tocaron porque se canceló antes.",
+                            "pendientes": []}
     return _mostrar_resumen(resultados, inicio, imprimir_resumen_upload_precios)
 
 
@@ -1785,6 +1841,38 @@ async def ejecutar_stock_desde_bot(confirmar_fn):
     )
 
 
+async def consultar_balanza_desde_bot(articulos, tivendo):
+    with trabajo_exclusivo() as libre:
+        if not libre:
+            return {"estado": "no_disponible", "articulos": [],
+                    "mensaje": "Hay otra tarea en curso en este PC. Intenta cuando termine."}
+        return await balanza.consultar(articulos, tivendo)
+
+
+async def cambiar_balanza_desde_bot(filas, tivendo):
+    """Cambia precios que una persona ya revisó y confirmó en Telegram."""
+    nombre = "Cambiar precio balanza"
+    with trabajo_exclusivo() as libre:
+        if not libre:
+            return {"estado": "no_disponible", "mensaje": "", "articulos": [
+                {**f, "resultado": "sin_enviar", "tivendo": "no_tocado" if tivendo else "no_pedido",
+                 "detalle": "Hay otra tarea en curso en este PC."} for f in filas]}
+        telegram_bot.guardar_estado("En curso", tarea=nombre, origen="Telegram")
+        try:
+            resultado = await balanza.cambiar(filas, tivendo, aceptar_avisos=True)
+        except BaseException as error:
+            telegram_bot.guardar_estado("Falló", tarea=nombre, detalle=type(error).__name__, origen="Telegram")
+            raise
+        hechas = resultado["articulos"]
+        estado = "Completado" if all(f["resultado"] == "ok" for f in hechas) else "Por revisar"
+        try:
+            telegram_bot.guardar_estado(estado, tarea=nombre, origen="Telegram",
+                                        detalle="\n".join(balanza.linea_resultado(f) for f in hechas))
+        except OSError:
+            pass  # lo importante es que la persona reciba el resultado
+        return resultado
+
+
 async def ejecutar_excel_desde_bot(modo, ruta_excel):
     """Usa el Excel recibido en Telegram sin abrir el selector de archivos."""
     if not _tiene_upload:
@@ -1985,7 +2073,9 @@ async def servir_bot():
                                cambiar_sucursal=cambiar_sucursal_desde_bot,
                                ejecutar_excel=ejecutar_excel_desde_bot,
                                programar_excel=programar_desde_bot,
-                               ejecutar_stock=ejecutar_stock_desde_bot)
+                               ejecutar_stock=ejecutar_stock_desde_bot,
+                               consultar_balanza=consultar_balanza_desde_bot,
+                               cambiar_balanza=cambiar_balanza_desde_bot)
         anterior = signal.getsignal(signal.SIGINT)
         instalado = False
         try:
