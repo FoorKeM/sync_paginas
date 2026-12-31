@@ -10,13 +10,13 @@ Bitácora compartida entre Codex y Claude Code. Se lee al bajar la última versi
 
 ## En curso
 
-**Precios en las balanzas, v1.9.86 — hecho, falta la prueba real (pedido por el usuario el 2026-12-30).** No publicar antes de esa prueba.
+**Precios en las balanzas, v1.9.86 — hecho y probado con un cambio real desde Telegram (2026-12-31).** Sin publicar: espera a que el usuario lo pida.
 
 - `balanza.py` llama a `Cargar en LabelNet.exe` (proyecto CARTELES) según su acuerdo: `C:\proyectos\CARTELES\cargar-labelnet\respaldo\fuente\ORDENES.md`. Si no está ahí, mira junto a `MHSync.exe` y si no lo busca solo en el PC (hasta 15 s; el usuario lo tiene en el Escritorio del PC dedicado). Otra ruta: `%LOCALAPPDATA%\MercadohouseSync\balanza.json` con `{"programa": "..."}`.
 - Telegram: botón «Cambiar precio balanza» (Tivendo y balanza, con confirmación). Ciclo completo con Excel y programado: al final cambian solo la balanza con los precios que Tivendo aceptó; lo dudoso queda para el botón «Revisar balanza» (24 horas). «Subir precios (Excel)» no toca balanzas.
 - Un problema de balanza no marca como fallida la subida, pero impide el apagado. Otra sucursal o PC sin el programa: se avisa y no impide el apagado.
 - Un resultado incierto nunca se repite solo: hay que imprimir una etiqueta.
-- Probado: programa falso (`tests/programa_balanza_falso.py`) y `consultar` con el programa real, también desde un .exe. **Falta:** `cambiar` en una balanza real, con un solo producto y el usuario mirando; y el botón con el bot real. Nunca usar `cambiar` real en pruebas.
+- Probado: programa falso (`tests/programa_balanza_falso.py`) y `consultar` con el programa real, también desde un .exe. El usuario hizo un cambio real desde el PC dedicado en Carnicería (SM120) y la balanza respondió OK. **Falta:** Fiambrería (SM101) y el ciclo con Excel o programado con balanzas reales. **Lento:** el programa de balanzas tardó 1 a 2 minutos en llegar al SEND de arriba; se corrige en el proyecto CARTELES, no aquí. Nunca usar `cambiar` real en pruebas.
 - Candidato: `portable/candidato_v1.9.86/MHSync.exe` (solo en el PC donde se generó).
 - A la hora programada Windows debe tener la sesión abierta y sin bloquear.
 
