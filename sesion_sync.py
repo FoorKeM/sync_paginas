@@ -20,10 +20,11 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from app_paths import DESCARGA_DIR, configure_playwright_browsers
+from app_paths import DESCARGA_DIR, USER_DATA_DIR, configure_playwright_browsers
 configure_playwright_browsers()
 from playwright.async_api import async_playwright
 
+import catalogo
 import credenciales
 from utils import (
     ErrorAccesoDefontana,
@@ -36,6 +37,7 @@ from utils import (
     asegurar_punto_ventas_abierto,
     crear_logger,
     crear_pagina_trabajo,
+    en_hilo,
     esperar_confirmacion_carga_mercadohouse,
     exportar_excel_pos,
     guardar_diagnostico,
@@ -94,6 +96,9 @@ class Fuente:
         """Deja el Excel validado en `carpeta` y devuelve (nombre, ruta)."""
         raise NotImplementedError
 
+    def recordar(self, ruta):
+        """Guarda lo que otros pasos necesitan del Excel, que se borra al terminar."""
+
     async def preparar_carga(self, page):
         """Opciones previas de la pestaña de carga, como el local de los precios."""
 
@@ -109,6 +114,10 @@ class FuentePOS(Fuente):
     """Fuente que sale de un listado de Punto de Ventas con botón Exportar."""
 
     seccion = ""
+    catalogo = ""  # Parte del catálogo local que sale de este listado
+
+    def recordar(self, ruta):
+        catalogo.guardar(USER_DATA_DIR, self.catalogo, ruta)
 
     async def descargar(self, page, carpeta, turno, al_pulsar):
         with self.medidor.etapa(f"Abrir {self.seccion}"):
@@ -290,18 +299,26 @@ class Sincronizador:
                     grupo.create_task(bajar(cual))
 
     async def _descargar_modulo(self, defontana, cual, fuentes, recibidos, carpeta, al_pulsar):
+        descargadas = []
         for fuente in fuentes:
             page = defontana.page
             try:
                 page = await defontana.modulo(cual)
                 destino = carpeta / f"{cual}-{fuentes.index(fuente)}"
-                recibidos[fuente].set_result(
-                    await fuente.descargar(page, destino, defontana.turno, al_pulsar))
+                descarga = await fuente.descargar(page, destino, defontana.turno, al_pulsar)
+                recibidos[fuente].set_result(descarga)
+                descargadas.append((fuente, descarga[1]))
             except (ErrorCredenciales, ErrorAccesoDefontana):
                 raise
             except Exception as error:
                 await self._anotar_error(fuente, error, page)
                 recibidos[fuente].set_result(None)
+        # Al final, para no demorar las descargas; mientras tanto se está cargando.
+        for fuente, ruta in descargadas:
+            try:
+                await en_hilo(fuente.recordar, ruta)
+            except Exception as error:
+                fuente.log(f"No se pudo guardar el catálogo local: {type(error).__name__}")
 
     async def _cargar(self, mercadohouse, recibidos):
         await self._abrir(mercadohouse, "login_mercadohouse")

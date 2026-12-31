@@ -4,8 +4,8 @@ Bitácora compartida entre Codex y Claude Code. Se lee al bajar la última versi
 
 ## Versión actual
 
-- **Código en `master`:** v1.9.87 (`version.py`), igual al último release
-- **Último release publicado:** v1.9.87 — 2026-12-31 (los otros PC se actualizan a esta)
+- **Código en `master`:** v1.9.89 (`version.py`), igual al último release
+- **Último release publicado:** v1.9.89 — 2026-12-31 (los otros PC se actualizan a esta)
 - **Release en borrador:** v1.9.77 (revertido el 2026-11-20; no publicar)
 
 ## Nombres de sucursales
@@ -14,10 +14,11 @@ Bitácora compartida entre Codex y Claude Code. Se lee al bajar la última versi
 
 ## En curso
 
-**Cambiar las balanzas al final del ciclo — descartado por el usuario (2026-12-31).** De noche apagan las balanzas y nunca a una hora fija, así que el cambio programado no podría conectarse. No volver a proponerlo como paso automático. El código se devolvió a v1.9.87; lo descartado (v1.9.88, nunca publicado) quedó en el commit `52c4070`.
+**Cambiar las balanzas al final del ciclo — descartado por el usuario (2026-12-31).** De noche apagan las balanzas y nunca a una hora fija, así que el cambio programado no podría conectarse. No volver a proponerlo como paso automático. Ese cambio se quitó del código; lo descartado (v1.9.88, nunca publicado) quedó en el commit `52c4070`.
 
 - El paso final que ya traía v1.9.85 sigue en el código, pero no actúa con los Excel del usuario: traen códigos `A…` y ese paso solo acepta códigos de hasta cinco números.
-- **Pendiente de que el usuario decida:** los avisos dicen «Nombre no disponible» desde v1.9.82, porque los listados bajados se borran al terminar. El arreglo está en `52c4070` (`catalogo.py`) y no depende de las balanzas.
+
+**Nombres en los avisos, v1.9.89 — hecho y publicado a pedido del usuario (2026-12-31).** Desde v1.9.82 los listados bajados se borran al terminar y los avisos decían «Nombre no disponible». `catalogo.py` guarda los nombres en `%LOCALAPPDATA%\MercadohouseSync\catalogo.json` cada vez que se sincronizan artículos o packs; en cada PC aparecen después de la primera sincronización. Probado con listados y Excel reales; falta verlo en un ciclo real. Se saltó v1.9.88 porque fue la versión descartada.
 
 **PLU nuevos por Telegram, v1.9.87 — hecho y publicado (2026-12-31).** El usuario lo probó en el PC dedicado y dijo que funcionó bien.
 
@@ -57,6 +58,7 @@ Detectados al revisar el proyecto; ninguno está decidido todavía.
 
 Lo más nuevo arriba. Una línea por cambio: fecha, versión, agente y qué cambió.
 
+- 2026-12-31 — v1.9.89 — Claude — **Publicada.** Vuelven los nombres de los productos a los avisos y vistas previas.
 - 2026-12-31 — v1.9.88 — Claude — Descartada a pedido del usuario, nunca publicada: el ciclo cambiaba las balanzas con el Excel de Tivendo. El código volvió a v1.9.87.
 - 2026-12-31 — v1.9.87 — Claude — **Publicada.** Ingresar PLU nuevos en la balanza mandando los archivos por Telegram.
 - 2026-12-31 — v1.9.86 — Claude — **Publicada.** MHSync busca solo el programa de balanzas en el PC; si es una versión antigua, se avisa y no se abre.

@@ -15,6 +15,7 @@ from sesion_sync import FuentePOS, sincronizar_fuentes
 class Packs(FuentePOS):
     nombre = "Packs"
     seccion = "Packs"
+    catalogo = "packs"
     archivo_respaldo = "packs.xlsx"
     pestana_mh = "LISTA DE PACKS"
     # Mercadohouse ha mostrado el botón de artículos dentro de la pestaña de packs.

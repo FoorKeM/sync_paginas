@@ -21,6 +21,7 @@ from decimal import Decimal, InvalidOperation
 from app_paths import DESCARGA_DIR, USER_DATA_DIR, runtime_path, configure_playwright_browsers
 configure_playwright_browsers()
 from playwright.async_api import async_playwright
+import catalogo
 import config as _cfg
 from utils import (
     ErrorAccesoDefontana,
@@ -152,17 +153,27 @@ def formatear_precio_clp(valor) -> str:
 
 
 def detalles_productos_para_vista_previa(codigos: set[str], carpeta: Path | None = None) -> dict[str, dict[str, str]]:
-    """Busca nombres en los listados locales de artículos y packs.
+    """Busca el nombre de cada código de Tivendo.
 
-    Recorre primero el más reciente y completa los códigos que falten con
-    listados anteriores. No modifica el Excel de precios ni depende de internet.
+    Usa el catálogo que deja cada sincronización y completa lo que falte con los
+    listados locales, del más reciente al más antiguo. No modifica el Excel de
+    precios ni depende de internet.
     """
-    from openpyxl import load_workbook
-
     carpetas = ([Path(carpeta)] if carpeta is not None
                 else [DESCARGA_DIR, USER_DATA_DIR / "downloads", Path.home() / "Downloads"])
     pendientes = {codigo.strip().upper() for codigo in codigos if codigo.strip()}
     encontrados: dict[str, dict[str, str]] = {}
+
+    def tomar(productos, es_pack):
+        for codigo in [c for c in pendientes if c in productos and c.startswith("P") == es_pack]:
+            encontrados[codigo] = productos[codigo]
+            pendientes.remove(codigo)
+
+    guardado = catalogo.leer(USER_DATA_DIR if carpeta is None else carpeta)
+    tomar(guardado.get("articulos", {}), False)
+    tomar(guardado.get("packs", {}), True)
+    if not pendientes:
+        return encontrados
     try:
         archivos = sorted(
             {p for origen in carpetas for p in origen.glob("*.xlsx")
@@ -174,35 +185,11 @@ def detalles_productos_para_vista_previa(codigos: set[str], carpeta: Path | None
         return encontrados
 
     for archivo in archivos:
-        if not pendientes:
-            break
         es_pack = "pack" in archivo.stem.casefold()
         if not any(codigo.startswith("P") == es_pack for codigo in pendientes):
             continue
         try:
-            libro = load_workbook(archivo, read_only=True, data_only=True)
-            try:
-                filas = libro.active.iter_rows(values_only=True)
-                for fila in filas:
-                    encabezados = [_normalizar_encabezado(str(valor or "")) for valor in fila]
-                    codigo_columna = next((i for i, valor in enumerate(encabezados)
-                                           if valor in ("CODIGO", "CDIGO")), None)
-                    if codigo_columna is not None and "NOMBRE" in encabezados:
-                        columnas = {"codigo": codigo_columna,
-                                    "nombre": encabezados.index("NOMBRE")}
-                        break
-                else:
-                    continue
-                for fila in filas:
-                    codigo = str(fila[columnas["codigo"]] or "").strip().upper()
-                    if codigo not in pendientes or codigo.startswith("P") != es_pack:
-                        continue
-                    nombre = str(fila[columnas["nombre"]] or "").strip()
-                    if nombre:
-                        encontrados[codigo] = {"nombre": nombre}
-                        pendientes.remove(codigo)
-            finally:
-                libro.close()
+            tomar(catalogo.leer_listado(archivo), es_pack)
         except Exception:
             # Un listado viejo o incompleto no debe impedir revisar el precio.
             continue
@@ -212,11 +199,7 @@ def detalles_productos_para_vista_previa(codigos: set[str], carpeta: Path | None
 ENCABEZADO_ESPERADO = ["CODIGO", "RANGOINICIAL1", "RANGOFINAL1", "PRECIO1", "RANGOINICIAL2", "RANGOFINAL2", "PRECIO2"]
 
 
-def _normalizar_encabezado(texto: str) -> str:
-    """Quita tildes/espacios para comparar encabezados sin depender de la codificación exacta."""
-    import unicodedata
-    sin_tildes = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode("ascii")
-    return re.sub(r"[^A-Z0-9]", "", sin_tildes.upper())
+_normalizar_encabezado = catalogo.normalizar_encabezado
 
 
 def validar_encabezado_precios(filas_excel: list[list[str]]) -> list[str]:
