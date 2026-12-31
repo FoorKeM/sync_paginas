@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import secrets
+import shutil
 import socket
 import subprocess
 import time
@@ -28,6 +29,7 @@ LOG_FILE = USER_DATA_DIR / "telegram_bot.log"
 ARCHIVOS_DIR = USER_DATA_DIR / "telegram_precios"
 MAX_EXCEL_BYTES = 20 * 1024 * 1024
 SEGUNDOS_CONFIRMAR_BALANZA = 600
+SEGUNDOS_JUNTAR_PLU = 3  # Telegram entrega por separado los archivos enviados juntos
 COMMANDS = {
     "articulos": ("Sync Artículos", "articulos"),
     "packs": ("Sync Packs", "packs"),
@@ -257,6 +259,7 @@ def teclado():
         [{"text": "9. Programar precios (Excel)", "callback_data": "excel_programar"}],
         [{"text": "10. Ajustar stock negativo", "callback_data": "stock_negativo"}],
         [{"text": "Cambiar precio balanza", "callback_data": "balanza"}],
+        [{"text": "Ingresar PLU nuevo", "callback_data": "plu"}],
         [{"text": "Ver estado", "callback_data": "estado"}],
         [{"text": "Configuración", "callback_data": "configuracion"}],
     ]}
@@ -292,6 +295,10 @@ def texto_menu():
     import config as sucursales
     return (f"Sucursal: {sucursales.sucursal_activa()['nombre']}\n"
             "Elige qué quieres hacer con MHSync:")
+
+
+def _balanza_del_archivo(ruta):
+    return balanza.ARCHIVO_PLU.fullmatch(Path(ruta).name)[2].casefold()
 
 
 def partir_mensaje(lineas, max_caracteres=3900):
@@ -529,7 +536,8 @@ class Bot:
     def __init__(self, config, ejecutar, debe_detener=None,
                  actualizar_credenciales=None, cambiar_sucursal=None, ejecutar_excel=None,
                  programar_excel=None, ejecutar_stock=None,
-                 consultar_balanza=None, cambiar_balanza=None):
+                 consultar_balanza=None, cambiar_balanza=None,
+                 consultar_plus=None, cargar_plus=None):
         self.config = config
         self.ejecutar = ejecutar
         self.offset = config.get("offset")
@@ -547,6 +555,9 @@ class Bot:
         self.consultar_balanza = consultar_balanza
         self.cambiar_balanza = cambiar_balanza
         self.balanzas = {}  # user_id -> pedido de balanza que espera a esa persona
+        self.consultar_plus = consultar_plus
+        self.cargar_plus = cargar_plus
+        self.plus = {}  # user_id -> archivos de PLU que está enviando esa persona
 
     def parar(self):
         self.detener.set()
@@ -817,6 +828,130 @@ class Bot:
         self._trabajar_balanza(chat_id, self._balanza_consultar(
             chat_id, user_id, articulos, tivendo=True))
 
+    # ── PLU nuevos ─────────────────────────────────────────
+    def _olvidar_plu(self, user_id):
+        pendiente = self.plus.pop(user_id, None)
+        if pendiente:
+            if pendiente["espera"]:
+                pendiente["espera"].cancel()
+            shutil.rmtree(pendiente["carpeta"], ignore_errors=True)
+
+    async def _plu_libre(self, chat_id):
+        if not self.consultar_plus or not self.cargar_plus:
+            await self._respuesta_a(chat_id, "Ingresar PLU no está disponible en este bot.")
+            return False
+        return await self._balanza_libre(chat_id)
+
+    async def _recibir_plu(self, documento, chat_id, user_id):
+        """Guarda un archivo de PLU; cuando dejan de llegar, los revisa todos juntos."""
+        pendiente = self.plus.get(user_id)
+        if pendiente and (pendiente["chat_id"] != chat_id or pendiente["vence"] < time.time()):
+            self._olvidar_plu(user_id)
+            pendiente = None
+        # Mientras se revisan los primeros, el trabajo en curso es de esta misma persona.
+        if not (pendiente and pendiente["trabajo"] and pendiente["trabajo"] is self.trabajo):
+            if not await self._plu_libre(chat_id):
+                self._olvidar_plu(user_id)
+                return
+        if not pendiente:
+            pendiente = self.plus[user_id] = {
+                "chat_id": chat_id, "carpeta": balanza.carpeta_plu(), "archivos": [],
+                "espera": None, "trabajo": None, "vuelta": 0, "filas": None, "id": "",
+                "vence": time.time() + SEGUNDOS_CONFIRMAR_BALANZA}
+        pendiente["id"], pendiente["filas"] = "", None  # lo ya mostrado deja de valer
+        pendiente["vuelta"] += 1
+        if pendiente["espera"]:
+            pendiente["espera"].cancel()
+        try:
+            destino = balanza.destino_plu(pendiente["carpeta"], documento.get("file_name") or "")
+            if int(documento.get("file_size") or 0) > balanza.MAX_BYTES_PLU:
+                raise ValueError(f"«{destino.name}» es demasiado grande para ser un archivo de PLU.")
+            if pendiente["archivos"] and _balanza_del_archivo(destino) != _balanza_del_archivo(pendiente["archivos"][0]):
+                raise ValueError("Hay archivos de Fiambrería y de Carnicería. Manda una balanza a la vez.")
+            info = await api(self.config["token"], "getFile", {"file_id": documento["file_id"]})
+            if not (info or {}).get("file_path"):
+                raise ValueError("Telegram no entregó el archivo.")
+            await asyncio.to_thread(_descargar_archivo_telegram, self.config["token"],
+                                    info["file_path"], destino)
+        except (ValueError, RuntimeError, OSError) as error:
+            self._olvidar_plu(user_id)
+            motivo = str(error) if not isinstance(error, OSError) else "No pude guardar el archivo."
+            await self._respuesta_a(chat_id, f"❌ {motivo} No se cargó nada; manda de nuevo todos los archivos.")
+            return
+        pendiente["archivos"].append(destino)
+        pendiente["espera"] = asyncio.create_task(self._plu_revisar(pendiente, user_id))
+
+    async def _plu_revisar(self, pendiente, user_id):
+        await asyncio.sleep(SEGUNDOS_JUNTAR_PLU)
+        if pendiente["trabajo"] and not pendiente["trabajo"].done():
+            await asyncio.wait([pendiente["trabajo"]])
+        pendiente["espera"] = None  # desde aquí ya no se cancela
+        if self.plus.get(user_id) is not pendiente:
+            return
+        if not await self._plu_libre(pendiente["chat_id"]):
+            self._olvidar_plu(user_id)
+            return
+        self._trabajar_balanza(pendiente["chat_id"], self._plu_consultar(pendiente, user_id))
+        pendiente["trabajo"] = self.trabajo
+
+    async def _plu_consultar(self, pendiente, user_id):
+        vuelta, chat_id = pendiente["vuelta"], pendiente["chat_id"]
+        consulta = await self.consultar_plus(list(pendiente["archivos"]))
+        if self.plus.get(user_id) is not pendiente or pendiente["vuelta"] != vuelta:
+            return  # canceló o llegaron más archivos: se revisan todos de nuevo
+        filas = consulta["articulos"]
+        if consulta["estado"] != "listo" or not filas:
+            self._olvidar_plu(user_id)
+            await self._responder_lineas(chat_id, [
+                f"❌ {consulta['mensaje'] or 'Los archivos no traen productos.'} No se cargó nada."])
+            return
+        cantidad = "1 producto" if len(filas) == 1 else f"{len(filas)} productos"
+        lineas = [f"{cantidad} para ingresar. Revisa antes de confirmar:"]
+        for fila in filas:
+            lineas += ["", *balanza.lineas_plu(fila)]
+        if not all(f["se_puede"] for f in filas):
+            self._olvidar_plu(user_id)
+            await self._responder_lineas(chat_id, lineas + [
+                "", "❌ Así no se puede cargar. Corrígelo en la página y manda los archivos de nuevo."])
+            return
+        pendiente.update(id=secrets.token_hex(4), filas=filas,
+                         vence=time.time() + SEGUNDOS_CONFIRMAR_BALANZA)
+        lineas += ["", "Se enviará a la balanza. Tivendo no cambia. Nadie debe usar el PC mientras trabaja."]
+        await self._responder_lineas(chat_id, lineas, {"inline_keyboard": [[
+            {"text": "Confirmar", "callback_data": f"plu_confirmar:{pendiente['id']}"},
+            {"text": "Cancelar", "callback_data": f"plu_cancelar:{pendiente['id']}"}]]})
+
+    async def _procesar_plu(self, clave, chat_id, user_id):
+        accion, _, identificador = clave.partition(":")
+        if accion == "plu":
+            self._olvidar_plu(user_id)
+            if await self._plu_libre(chat_id):
+                await self._respuesta_a(chat_id, "Manda los archivos de PLU tal como los descargas, por ejemplo "
+                                                 "«fiambreria letra M1.txt». Pueden ser varios de la misma balanza.")
+            return
+        pendiente = self.plus.get(user_id)
+        if (not pendiente or not identificador or pendiente["id"] != identificador
+                or pendiente["chat_id"] != chat_id):
+            await self._respuesta_a(chat_id, "Esta confirmación no está activa para tu cuenta.")
+            return
+        if accion == "plu_cancelar" or pendiente["vence"] < time.time():
+            self._olvidar_plu(user_id)
+            await self._respuesta_a(chat_id, "Cancelado. No se ingresó ningún PLU." if accion == "plu_cancelar"
+                                    else "La confirmación venció. Manda los archivos de nuevo.")
+            return
+        if not await self._plu_libre(chat_id):
+            return
+        self.plus.pop(user_id)
+        await self._respuesta_a(chat_id, "Confirmado. Demora unos minutos; te avisaré al terminar.")
+        self._trabajar_balanza(chat_id, self._plu_cargar(pendiente))
+
+    async def _plu_cargar(self, pendiente):
+        resultado = await self.cargar_plus(pendiente["archivos"], pendiente["filas"])
+        if resultado["estado"] != "sin_respuesta":  # si sigue trabajando, aún usa los archivos
+            shutil.rmtree(pendiente["carpeta"], ignore_errors=True)
+        await self._responder_lineas(pendiente["chat_id"], [
+            balanza.linea_plu_resultado(f) for f in resultado["articulos"]])
+
     async def _iniciar(self, clave):
         if self.trabajo and not self.trabajo.done():
             await self._respuesta("Ya hay una tarea en curso. Usa Estado para consultarla.")
@@ -1047,10 +1182,20 @@ class Bot:
                 "balanza", "balanza_revisar", "balanza_elegir", "balanza_confirmar",
                 "balanza_cancelar", "balanza_reintentar"):
             if clave == "balanza":
+                self._olvidar_plu(sender["id"])
                 self.edicion = None
                 self._cancelar_excel()
             await self._procesar_balanza(clave, chat["id"], sender["id"])
             return
+        if callback and clave.partition(":")[0] in ("plu", "plu_confirmar", "plu_cancelar"):
+            if clave == "plu":
+                self.edicion = None
+                self._cancelar_excel()
+                self.balanzas.pop(sender["id"], None)
+            await self._procesar_plu(clave, chat["id"], sender["id"])
+            return
+        if clave in ("cancelar", "menu") or (callback and clave != "estado"):
+            self._olvidar_plu(sender.get("id"))
         if ((clave in ("cancelar", "menu") or (callback and clave != "estado"))
                 and self.balanzas.get(sender.get("id"), {}).get("etapa") != "reintentar"):
             self.balanzas.pop(sender.get("id"), None)  # eligió otra cosa
@@ -1061,6 +1206,8 @@ class Bot:
         if message.get("document"):
             if self.edicion:
                 await self._respuesta("Termina o cancela la edición de credenciales antes de enviar un Excel.")
+            elif str(message["document"].get("file_name") or "").lower().endswith(".txt"):
+                await self._recibir_plu(message["document"], chat["id"], sender["id"])
             else:
                 await self._recibir_excel(message["document"])
             return

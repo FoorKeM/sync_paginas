@@ -227,7 +227,7 @@ class ProgramaTests(BalanzaBase):
         self.assertIsNone(balanza.tomar_revision(identificador))
 
 
-class BotBalanzaTests(BalanzaBase):
+class BotBase(BalanzaBase):
     def setUp(self):
         super().setUp()
         self.mensajes = []
@@ -277,6 +277,8 @@ class BotBalanzaTests(BalanzaBase):
         await self.apretar("balanza")
         await self.escribir(texto)
 
+
+class BotBalanzaTests(BotBase):
     async def test_full_change_shows_data_and_waits_for_confirmation(self):
         await self._pedir("00469 7840\n00777 990")
         texto = self.mensajes[-1]["text"]
@@ -396,6 +398,165 @@ class BotBalanzaTests(BalanzaBase):
         with patch.object(telegram_bot, "cargar_config", return_value=config):
             await telegram_bot.avisar_revision_balanza([{"codigo": "00469", "precio": 20000}])
         self.assertNotIn("reply_markup", self.mensajes[-1])
+
+
+class PlusTests(BotBase):
+    """Archivos de PLU nuevos enviados por Telegram."""
+
+    def setUp(self):
+        super().setUp()
+        self.bot.consultar_plus = menu.consultar_plus_desde_bot
+        self.bot.cargar_plus = menu.cargar_plus_desde_bot
+        self.archivos = {}
+        anterior = telegram_bot.api.side_effect
+
+        async def api(token, metodo, payload=None, timeout=35):
+            if metodo == "getFile":
+                return {"file_path": payload["file_id"]}
+            return await anterior(token, metodo, payload, timeout)
+
+        def descargar(_token, ruta, destino):
+            destino.write_bytes(self.archivos[ruta])
+
+        for parche in (patch.object(telegram_bot, "api", side_effect=api),
+                       patch.object(telegram_bot, "SEGUNDOS_JUNTAR_PLU", 0.05),
+                       patch.object(telegram_bot, "_descargar_archivo_telegram", side_effect=descargar)):
+            parche.start()
+            self.addCleanup(parche.stop)
+
+    @staticmethod
+    def linea(plu="74", precio="10790", codigo="00227", nombre="JAMÓN PAVO"):
+        return "\t".join([plu, precio, "17", "0", "25", codigo, "997", "0", "0", "0", "0", "0",
+                          nombre, "0", "25", "0", "0"]).encode("cp1252") + b"\r\n"
+
+    async def mandar(self, nombre="fiambreria letra M1.txt", datos=None, chat=10, user=20):
+        ficha = f"archivo{len(self.archivos)}"
+        self.archivos[ficha] = self.linea() if datos is None else datos
+        await self.bot.procesar({"message": {
+            "chat": {"id": chat, "type": "private"}, "from": {"id": user},
+            "document": {"file_id": ficha, "file_name": nombre, "file_size": len(self.archivos[ficha])}}})
+
+    async def revisar(self, user=20):
+        for _ in range(3):
+            pendiente = self.bot.plus.get(user)
+            if pendiente and pendiente["espera"]:
+                await asyncio.gather(pendiente["espera"], return_exceptions=True)
+            await self._terminar()
+
+    def cargas(self):
+        return [p for p in self.pedidos() if p["accion"] == "cargar_plus"]
+
+    def carpetas(self):
+        return list((self.carpeta / "ordenes").glob("plu-*"))
+
+    async def test_files_sent_together_are_reviewed_once_and_loaded(self):
+        await self.apretar("plu")
+        await self.mandar()
+        await self.mandar("fiambreria letra M2.txt", self.linea("57", "6500", "00021", "SALCHICHON"))
+        await self.mandar("fiambreria letra M1.txt", self.linea("35", "7960", "00140", "QUESO"))
+        await self.revisar()
+        self.assertEqual([p["accion"] for p in self.pedidos()], ["consultar_plus"])
+        self.assertEqual([Path(a).name for a in self.pedidos()[0]["archivos"]],
+                         ["fiambreria letra M1.txt", "fiambreria letra M2.txt", "fiambreria letra M1 (1).txt"])
+        texto = self.mensajes[-1]["text"]
+        for dato in ("3 productos", "PLU 74 · 00227 JAMÓN PAVO", "letra M1", "Precio $10.790", "SALCHICHON"):
+            self.assertIn(dato, texto)
+        confirmar = self.boton("Confirmar")
+        await self.apretar(confirmar)
+        self.assertEqual(self.mensajes[-1]["text"].count("✅"), 3)
+        self.assertEqual(self.cargas()[0]["articulos"][0], {
+            "codigo": "00227", "balanza": "fiambreria", "plu": "74", "precio": 10790, "ocupado_por": ""})
+        await self.apretar(confirmar)
+        self.assertEqual(len(self.cargas()), 1)
+        self.assertEqual(self.carpetas(), [])
+
+    async def test_occupied_plu_is_shown_before_replacing(self):
+        await self.mandar(datos=self.linea(plu="169"))  # sin apretar el botón también sirve
+        await self.revisar()
+        self.assertIn("Hoy el PLU 169 es JAMON ($7.841): se va a REEMPLAZAR", self.mensajes[-1]["text"])
+        await self.apretar(self.boton("Confirmar"))
+        self.assertEqual(self.cargas()[0]["articulos"][0]["ocupado_por"], "JAMON")
+
+    async def test_later_file_cancels_the_previous_confirmation(self):
+        await self.mandar()
+        await self.revisar()
+        vieja = self.boton("Confirmar")
+        await self.mandar("fiambreria letra M2.txt", self.linea("57", "6500", "00021", "SALCHICHON"))
+        await self.apretar(vieja)
+        self.assertEqual(self.cargas(), [])
+        await self.revisar()
+        self.assertIn("2 productos", self.mensajes[-1]["text"])
+
+    async def test_file_arriving_during_the_review_is_not_left_out(self):
+        self.caso(consultar_plus="lento")
+        await self.mandar()
+        await asyncio.gather(self.bot.plus[20]["espera"])
+        await self.mandar("fiambreria letra M2.txt", self.linea("57", "6500", "00021", "SALCHICHON"))
+        await self.revisar()
+        con_botones = [m for m in self.mensajes if "reply_markup" in m]
+        self.assertEqual(len(con_botones), 1)
+        self.assertIn("2 productos", con_botones[0]["text"])
+
+    async def test_wrong_files_load_nothing(self):
+        for nombre, datos, motivo in (
+                ("campos letra M1.txt", None, "no es un archivo de PLU"),
+                ("..\\fiambreria letra X.txt", None, "no es un archivo de PLU"),
+                ("fiambreria letra M1.txt", b"roto\r\n", "datos que no corresponden"),
+                ("fiambreria letra M1.txt", b"x" * 300000, "demasiado grande")):
+            with self.subTest(nombre):
+                await self.mandar(nombre, datos)
+                await self.revisar()
+                self.assertIn(motivo, self.mensajes[-1]["text"])
+                self.assertIn("No se cargó nada", self.mensajes[-1]["text"])
+                self.assertEqual(self.carpetas(), [])
+        await self.mandar()
+        await self.mandar("carniceria letra M1.txt")
+        self.assertIn("una balanza a la vez", self.mensajes[-1]["text"])
+        self.assertEqual((self.bot.plus, self.cargas()), ({}, []))
+
+    async def test_only_the_sender_can_confirm_and_cancel_deletes_files(self):
+        await self.mandar()
+        await self.revisar()
+        confirmar = self.boton("Confirmar")
+        await self.apretar(confirmar, chat=11, user=21)
+        await self.mandar(chat=99, user=99)
+        await self.apretar(self.boton_de(10, "Cancelar"))
+        await self.apretar(confirmar)
+        self.assertEqual((self.cargas(), self.carpetas()), ([], []))
+
+    def boton_de(self, chat, texto):
+        self.mensajes.append(next(m for m in reversed(self.mensajes)
+                                  if m["chat_id"] == chat and "reply_markup" in m))
+        return self.boton(texto)
+
+    async def test_failures_are_explained_and_never_repeated(self):
+        for caso, texto in (("error", "❌"), ("incierto", "NO SE SABE"), ("sin_respuesta", "NO SE SABE"),
+                            ("ocupado", "no se ingresó")):
+            with self.subTest(caso):
+                self.caso(cargar_plus=caso)
+                antes = len(self.cargas())
+                await self.mandar()
+                await self.revisar()
+                await self.apretar(self.boton("Confirmar"))
+                self.assertIn(texto, self.mensajes[-1]["text"])
+                self.assertNotIn("reply_markup", self.mensajes[-1])
+                self.assertEqual(len(self.cargas()), antes + 1)
+
+    async def test_product_that_cannot_be_loaded_has_no_confirm_button(self):
+        self.caso(consultar_plus="no_se_puede")
+        await self.mandar()
+        await self.revisar()
+        self.assertIn("no se puede cargar", self.mensajes[-1]["text"])
+        self.assertNotIn("reply_markup", self.mensajes[-1])
+
+    async def test_previous_program_is_explained(self):
+        r = balanza._explicar_plu({"estado": "pedido_malo", "articulos": [],
+                                   "mensaje": "La acción debe ser consultar o cambiar."})
+        self.assertIn("Reemplázalo por el nuevo", r["mensaje"])
+
+    def test_phone_that_changes_spaces_keeps_a_valid_name(self):
+        self.assertEqual(balanza.destino_plu(self.carpeta, "fiambreria_letra_M1_(2).txt").name,
+                         "fiambreria letra M1.txt")
 
 
 class CicloBalanzaTests(BalanzaBase):

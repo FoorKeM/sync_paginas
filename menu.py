@@ -1851,26 +1851,50 @@ async def consultar_balanza_desde_bot(articulos, tivendo):
 
 async def cambiar_balanza_desde_bot(filas, tivendo):
     """Cambia precios que una persona ya revisó y confirmó en Telegram."""
-    nombre = "Cambiar precio balanza"
     with trabajo_exclusivo() as libre:
         if not libre:
             return {"estado": "no_disponible", "mensaje": "", "articulos": [
                 {**f, "resultado": "sin_enviar", "tivendo": "no_tocado" if tivendo else "no_pedido",
                  "detalle": "Hay otra tarea en curso en este PC."} for f in filas]}
-        telegram_bot.guardar_estado("En curso", tarea=nombre, origen="Telegram")
-        try:
-            resultado = await balanza.cambiar(filas, tivendo, aceptar_avisos=True)
-        except BaseException as error:
-            telegram_bot.guardar_estado("Falló", tarea=nombre, detalle=type(error).__name__, origen="Telegram")
-            raise
-        hechas = resultado["articulos"]
-        estado = "Completado" if all(f["resultado"] == "ok" for f in hechas) else "Por revisar"
-        try:
-            telegram_bot.guardar_estado(estado, tarea=nombre, origen="Telegram",
-                                        detalle="\n".join(balanza.linea_resultado(f) for f in hechas))
-        except OSError:
-            pass  # lo importante es que la persona reciba el resultado
-        return resultado
+        return await _con_estado_balanza(
+            "Cambiar precio balanza", balanza.cambiar(filas, tivendo, aceptar_avisos=True), balanza.linea_resultado)
+
+
+async def consultar_plus_desde_bot(archivos):
+    with trabajo_exclusivo() as libre:
+        if not libre:
+            return {"estado": "no_disponible", "articulos": [],
+                    "mensaje": "Hay otra tarea en curso en este PC. Intenta cuando termine."}
+        return await balanza.consultar_plus(archivos)
+
+
+async def cargar_plus_desde_bot(archivos, filas):
+    """Ingresa en la balanza los PLU que una persona confirmó en Telegram."""
+    with trabajo_exclusivo() as libre:
+        if not libre:
+            return {"estado": "no_disponible", "mensaje": "", "articulos": [
+                {**f, "resultado": "sin_enviar", "tivendo": "no_pedido",
+                 "detalle": "Hay otra tarea en curso en este PC."} for f in filas]}
+        return await _con_estado_balanza(
+            "Ingresar PLU nuevo", balanza.cargar_plus(archivos, filas), balanza.linea_plu_resultado)
+
+
+async def _con_estado_balanza(nombre, trabajo, describir):
+    """Deja «Ver estado» al día mientras trabaja el programa de balanzas."""
+    telegram_bot.guardar_estado("En curso", tarea=nombre, origen="Telegram")
+    try:
+        resultado = await trabajo
+    except BaseException as error:
+        telegram_bot.guardar_estado("Falló", tarea=nombre, detalle=type(error).__name__, origen="Telegram")
+        raise
+    hechas = resultado["articulos"]
+    estado = "Completado" if all(f["resultado"] == "ok" for f in hechas) else "Por revisar"
+    try:
+        telegram_bot.guardar_estado(estado, tarea=nombre, origen="Telegram",
+                                    detalle="\n".join(describir(f) for f in hechas))
+    except OSError:
+        pass  # lo importante es que la persona reciba el resultado
+    return resultado
 
 
 async def ejecutar_excel_desde_bot(modo, ruta_excel):
@@ -2075,7 +2099,9 @@ async def servir_bot():
                                programar_excel=programar_desde_bot,
                                ejecutar_stock=ejecutar_stock_desde_bot,
                                consultar_balanza=consultar_balanza_desde_bot,
-                               cambiar_balanza=cambiar_balanza_desde_bot)
+                               cambiar_balanza=cambiar_balanza_desde_bot,
+                               consultar_plus=consultar_plus_desde_bot,
+                               cargar_plus=cargar_plus_desde_bot)
         anterior = signal.getsignal(signal.SIGINT)
         instalado = False
         try:

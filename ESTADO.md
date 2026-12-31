@@ -4,11 +4,16 @@ Bitácora compartida entre Codex y Claude Code. Se lee al bajar la última versi
 
 ## Versión actual
 
-- **Código en `master`:** v1.9.86 (`version.py`), igual al último release
+- **Código en `master`:** v1.9.87 (`version.py`), sin publicar
 - **Último release publicado:** v1.9.86 — 2026-12-31 (los otros PC se actualizan a esta)
 - **Release en borrador:** v1.9.77 (revertido el 2026-11-20; no publicar)
 
 ## En curso
+
+**PLU nuevos por Telegram, v1.9.87 — a medias (pedido por el usuario el 2026-12-31).** No publicar.
+
+- Botón «Ingresar PLU nuevo»: se mandan los `.txt` de la página de PLUS («fiambreria letra M1.txt»), el bot los revisa juntos, muestra PLU, nombre, precio y si reemplaza a otro, y al confirmar se cargan en la balanza. Archivos: `balanza.py`, `telegram_bot.py`, `menu.py`. Sin reintento automático.
+- Usa las órdenes `consultar_plus` y `cargar_plus`, propuestas al proyecto CARTELES. **Falta:** que `Cargar en LabelNet.exe` las tenga y queden en `ORDENES.md`; ajustar este lado si cambian; probar `consultar_plus` real; generar el `.exe`; y la primera carga real con un solo producto y el usuario mirando. Nunca usar `cargar_plus` real en pruebas.
 
 **Precios en las balanzas, v1.9.86 — hecho y probado con un cambio real desde Telegram (2026-12-31).** Publicado el 2026-12-31 a pedido del usuario.
 
@@ -43,6 +48,7 @@ Detectados al revisar el proyecto; ninguno está decidido todavía.
 
 Lo más nuevo arriba. Una línea por cambio: fecha, versión, agente y qué cambió.
 
+- 2026-12-31 — v1.9.87 — Claude — En curso: ingresar PLU nuevos en la balanza mandando los archivos por Telegram.
 - 2026-12-31 — v1.9.86 — Claude — **Publicada.** MHSync busca solo el programa de balanzas en el PC; si es una versión antigua, se avisa y no se abre.
 - 2026-12-30 — v1.9.85 — Claude — Cambio de precios en las balanzas de Las Compañías: botón en Telegram con confirmación, y paso final del ciclo con Excel y del programado. Publicado en v1.9.86.
 - 2026-12-29 — v1.9.84 — Claude — **Publicada.** Al abrir el menú se borra el `MHSync.exe` descargado que quedaba en `%TEMP%\MercadohouseSync` después de actualizar.

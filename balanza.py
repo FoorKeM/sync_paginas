@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import time
 from collections import deque
@@ -33,6 +34,11 @@ SEGUNDOS_CONSULTAR = 120
 SEGUNDOS_CAMBIAR = 600
 HORAS_REVISION = 24
 PAUSA_ESPERA = 0.5
+MAX_BYTES_PLU = 200 * 1024
+# Los nombres que pone la página de PLUS; de ahí salen la balanza y la letra.
+ARCHIVO_PLU = re.compile(
+    r"((fiambreria|carniceria) letra (?:M3|M2|M1|S5|S4)(?: - [^<>:\"/\\|?*]+?)?)(?: ?\(\d+\))?\.txt",
+    re.IGNORECASE)
 NOMBRES = {"fiambreria": "Fiambrería", "carniceria": "Carnicería"}
 
 # Estados en que el programa asegura que no tocó nada, aunque no detalle los artículos.
@@ -151,6 +157,12 @@ def _borrar_ordenes_viejas():
                 archivo.unlink()
         except OSError:
             pass
+    for carpeta in ORDENES_DIR.glob("plu-*"):
+        try:
+            if carpeta.stat().st_mtime < limite:
+                shutil.rmtree(carpeta)
+        except OSError:
+            pass
 
 
 def _lista(valor):
@@ -184,7 +196,7 @@ def clave(fila):
     return fila["codigo"], fila["balanza"], fila["plu"]
 
 
-async def _ordenar(accion, articulos, tivendo, segundos, **extra):
+async def _ordenar(accion, segundos, **pedido):
     """Hace un pedido y devuelve su respuesta. Nunca lanza errores del programa."""
     motivo = await asyncio.to_thread(motivo_no_disponible)
     if motivo:
@@ -195,8 +207,7 @@ async def _ordenar(accion, articulos, tivendo, segundos, **extra):
     try:
         ORDENES_DIR.mkdir(parents=True, exist_ok=True)
         _borrar_ordenes_viejas()
-        orden.write_text(json.dumps({"version": 1, "accion": accion, "tivendo": tivendo,
-                                     **extra, "articulos": articulos}, ensure_ascii=False),
+        orden.write_text(json.dumps({"version": 1, "accion": accion, **pedido}, ensure_ascii=False),
                          encoding="utf-8")
         proceso = _abrir(orden, respuesta)
     except OSError as error:
@@ -228,7 +239,8 @@ async def _ordenar(accion, articulos, tivendo, segundos, **extra):
 async def consultar(articulos, tivendo):
     """Busca los artículos en las balanzas. Solo lee."""
     pedido = [{"codigo": a["codigo"], "precio": a["precio"]} for a in articulos]
-    resultado = await _ordenar("consultar", pedido, tivendo, SEGUNDOS_CONSULTAR + 2 * len(pedido))
+    resultado = await _ordenar("consultar", SEGUNDOS_CONSULTAR + 2 * len(pedido),
+                               tivendo=tivendo, articulos=pedido)
     if resultado["estado"] != "listo" and not resultado["mensaje"]:
         resultado["mensaje"] = "El programa de balanzas no pudo consultar."
     return resultado
@@ -238,8 +250,13 @@ async def cambiar(filas, tivendo, aceptar_avisos):
     """Cambia las filas elegidas. Devuelve un resultado por cada fila pedida, siempre."""
     pedido = [{"codigo": f["codigo"], "precio": f["precio_nuevo"], "balanza": f["balanza"],
                "plu": f["plu"], "antes": f["precio_balanza"]} for f in filas]
-    resultado = await _ordenar("cambiar", pedido, tivendo, SEGUNDOS_CAMBIAR + 10 * len(pedido),
-                               aceptar_avisos=aceptar_avisos)
+    resultado = await _ordenar("cambiar", SEGUNDOS_CAMBIAR + 10 * len(pedido), tivendo=tivendo,
+                               aceptar_avisos=aceptar_avisos, articulos=pedido)
+    return _completar(resultado, filas, tivendo)
+
+
+def _completar(resultado, filas, tivendo):
+    """Deja un resultado por fila pedida, aunque el programa no lo haya detallado."""
     recibidas = {clave(f): f for f in resultado["articulos"]}
     completas = []
     for fila in filas:
@@ -256,6 +273,77 @@ async def cambiar(filas, tivendo, aceptar_avisos):
                           "detalle": str(recibida.get("detalle") or resultado["mensaje"] or "")})
     resultado["articulos"] = completas
     return resultado
+
+
+# ── PLU nuevos, con los archivos de la página de PLUS ──────
+def carpeta_plu() -> Path:
+    carpeta = ORDENES_DIR / f"plu-{secrets.token_hex(4)}"
+    carpeta.mkdir(parents=True)
+    return carpeta
+
+
+def destino_plu(carpeta: Path, nombre: str) -> Path:
+    """Ruta con el nombre original; si se repite, agrega «(1)». ValueError si no es de PLU."""
+    # Algunos teléfonos cambian los espacios por «_».
+    partes = ARCHIVO_PLU.fullmatch(Path(nombre).name.replace("_", " "))
+    if not partes:
+        raise ValueError(f"«{Path(nombre).name[:80]}» no es un archivo de PLU. Debe llamarse como "
+                         "«fiambreria letra M1.txt», tal como lo descargas.")
+    destino, numero = carpeta / f"{partes[1]}.txt", 0
+    while destino.exists():
+        numero += 1
+        destino = carpeta / f"{partes[1]} ({numero}).txt"
+    return destino
+
+
+def _explicar_plu(resultado):
+    # Un programa anterior solo conoce «consultar» y «cambiar».
+    if resultado["estado"] == "pedido_malo" and "consultar o cambiar" in resultado["mensaje"]:
+        resultado["mensaje"] = ("El «Cargar en LabelNet» de este PC todavía no ingresa PLU por Telegram. "
+                                "Reemplázalo por el nuevo.")
+    return resultado
+
+
+async def consultar_plus(archivos):
+    """Lee los archivos y busca esos PLU en la balanza. No carga nada."""
+    resultado = _explicar_plu(await _ordenar(
+        "consultar_plus", SEGUNDOS_CONSULTAR, archivos=[str(a) for a in archivos]))
+    if resultado["estado"] != "listo" and not resultado["mensaje"]:
+        resultado["mensaje"] = "El programa de balanzas no pudo leer los archivos."
+    return resultado
+
+
+async def cargar_plus(archivos, filas):
+    """Ingresa los PLU que una persona vio y confirmó. Devuelve un resultado por fila."""
+    articulos = [{"codigo": f["codigo"], "balanza": f["balanza"], "plu": f["plu"],
+                  "precio": f["precio_nuevo"], "ocupado_por": str(f.get("ocupado_por") or "")}
+                 for f in filas]
+    resultado = _explicar_plu(await _ordenar(
+        "cargar_plus", SEGUNDOS_CAMBIAR + 10 * len(filas), aceptar_avisos=True,
+        archivos=[str(a) for a in archivos], articulos=articulos))
+    return _completar(resultado, filas, tivendo=False)
+
+
+def lineas_plu(fila):
+    lineas = [f"PLU {fila['plu']} · {fila['codigo']} {fila['nombre']}",
+              f"{NOMBRES.get(fila['balanza'], fila['balanza'])} · letra {fila.get('letra') or '-'}",
+              f"Precio {pesos(fila['precio_nuevo'])} · Tivendo {_precio_tivendo(fila['precio_tivendo'])}"]
+    if fila.get("ocupado_por"):
+        lineas.append(f"⚠️ Hoy el PLU {fila['plu']} es {fila['ocupado_por']} "
+                      f"({pesos(fila['precio_balanza'])}): se va a REEMPLAZAR.")
+    return lineas + [f"⚠️ {aviso}" for aviso in avisos_visibles(
+        fila, ("plu_ocupado",) if fila.get("ocupado_por") else ())]
+
+
+def linea_plu_resultado(fila):
+    texto = f"PLU {fila['plu']} · {fila['codigo']} {fila['nombre']}: "
+    detalle = f" {fila['detalle']}" if fila["detalle"] else ""
+    if fila["resultado"] == "ok":
+        return f"✅ {texto}quedó en la balanza a {pesos(fila['precio_nuevo'])}."
+    if fila["resultado"] == "incierto":
+        return (f"⚠️ {texto}NO SE SABE si quedó en la balanza. Imprime una etiqueta para "
+                f"comprobarlo; no lo repitas sin revisar.{detalle}")
+    return f"❌ {texto}no se ingresó.{detalle}"
 
 
 # ── Lo que escribe la persona ──────────────────────────────
