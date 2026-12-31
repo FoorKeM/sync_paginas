@@ -4,20 +4,20 @@ Bitácora compartida entre Codex y Claude Code. Se lee al bajar la última versi
 
 ## Versión actual
 
-- **Código en `master`:** v1.9.85 (`version.py`), sin publicar
+- **Código en `master`:** v1.9.86 (`version.py`), sin publicar
 - **Último release publicado:** v1.9.84 — 2026-12-29 (los otros PC se actualizan a esta)
 - **Release en borrador:** v1.9.77 (revertido el 2026-11-20; no publicar)
 
 ## En curso
 
-**Precios en las balanzas, v1.9.85 — hecho, falta la prueba real (pedido por el usuario el 2026-12-30).** No publicar antes de esa prueba.
+**Precios en las balanzas, v1.9.86 — hecho, falta la prueba real (pedido por el usuario el 2026-12-30).** No publicar antes de esa prueba.
 
-- `balanza.py` llama a `Cargar en LabelNet.exe` (proyecto CARTELES) según su acuerdo: `C:\proyectos\CARTELES\cargar-labelnet\respaldo\fuente\ORDENES.md`. Otra ruta: `%LOCALAPPDATA%\MercadohouseSync\balanza.json` con `{"programa": "..."}`.
+- `balanza.py` llama a `Cargar en LabelNet.exe` (proyecto CARTELES) según su acuerdo: `C:\proyectos\CARTELES\cargar-labelnet\respaldo\fuente\ORDENES.md`. Si no está ahí, mira junto a `MHSync.exe` y si no lo busca solo en el PC (hasta 15 s; el usuario lo tiene en el Escritorio del PC dedicado). Otra ruta: `%LOCALAPPDATA%\MercadohouseSync\balanza.json` con `{"programa": "..."}`.
 - Telegram: botón «Cambiar precio balanza» (Tivendo y balanza, con confirmación). Ciclo completo con Excel y programado: al final cambian solo la balanza con los precios que Tivendo aceptó; lo dudoso queda para el botón «Revisar balanza» (24 horas). «Subir precios (Excel)» no toca balanzas.
 - Un problema de balanza no marca como fallida la subida, pero impide el apagado. Otra sucursal o PC sin el programa: se avisa y no impide el apagado.
 - Un resultado incierto nunca se repite solo: hay que imprimir una etiqueta.
 - Probado: programa falso (`tests/programa_balanza_falso.py`) y `consultar` con el programa real, también desde un .exe. **Falta:** `cambiar` en una balanza real, con un solo producto y el usuario mirando; y el botón con el bot real. Nunca usar `cambiar` real en pruebas.
-- Candidato: `portable/candidato_v1.9.85/MHSync.exe` (solo en el PC donde se generó).
+- Candidato: `portable/candidato_v1.9.86/MHSync.exe` (solo en el PC donde se generó).
 - A la hora programada Windows debe tener la sesión abierta y sin bloquear.
 
 Optimización y limpieza por etapas (pedida por el usuario el 2026-12-29).
@@ -43,6 +43,7 @@ Detectados al revisar el proyecto; ninguno está decidido todavía.
 
 Lo más nuevo arriba. Una línea por cambio: fecha, versión, agente y qué cambió.
 
+- 2026-12-31 — v1.9.86 — Claude — MHSync busca solo el programa de balanzas en el PC; si es una versión antigua, se avisa y no se abre. Sin publicar.
 - 2026-12-30 — v1.9.85 — Claude — Cambio de precios en las balanzas de Las Compañías: botón en Telegram con confirmación, y paso final del ciclo con Excel y del programado. Sin publicar.
 - 2026-12-29 — v1.9.84 — Claude — **Publicada.** Al abrir el menú se borra el `MHSync.exe` descargado que quedaba en `%TEMP%\MercadohouseSync` después de actualizar.
 - 2026-12-29 — v1.9.83 — Claude — Se borra código sin uso: informe Excel de stock negativo, guardado de sesión del navegador (con su opción en Configuración) y dos funciones de `utils.py`. Al abrir se elimina el `browser_session.json` de versiones anteriores.

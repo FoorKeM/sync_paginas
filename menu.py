@@ -761,7 +761,7 @@ async def _actualizar_balanzas(articulos):
     if not articulos:
         return []
     titulo("BALANZAS — Fiambrería y Carnicería")
-    motivo = balanza.motivo_no_disponible()
+    motivo = await asyncio.to_thread(balanza.motivo_no_disponible)
     if motivo:  # otra sucursal o PC sin el programa: se avisa, pero no es una falla
         print(f"  ℹ️   {motivo}")
         _resumen_balanza = {"nota": motivo, "pendientes": []}

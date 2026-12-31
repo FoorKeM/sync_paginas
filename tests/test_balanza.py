@@ -133,12 +133,47 @@ class ProgramaTests(BalanzaBase):
         self.sucursal = "LIBERTADOR"
         self.programa.unlink()
         r = await balanza.consultar([{"codigo": "00469", "precio": 1000}], True)
-        self.assertIn("no tiene el programa", r["mensaje"])
+        self.assertIn("no encontré", r["mensaje"])
         self.assertEqual(self.llamadas, [])
 
-    def test_default_path_is_used_without_configuration(self):
+    def test_program_is_searched_in_the_pc(self):
         (self.carpeta / "balanza.json").unlink()
-        self.assertEqual(str(balanza.ruta_programa()), balanza.PROGRAMA_POR_OMISION)
+        disco = self.carpeta / "disco"
+        habitual = disco / "habitual" / "Cargar en LabelNet.exe"
+        nuevo = "--orden".encode("utf-16-le")
+
+        def crear(ruta, contenido=nuevo):
+            ruta.parent.mkdir(parents=True, exist_ok=True)
+            ruta.write_bytes(contenido)
+            return ruta
+
+        with patch.object(balanza, "PROGRAMA_POR_OMISION", str(habitual)), \
+             patch.object(balanza, "APP_DIR", disco / "mhsync"), \
+             patch.object(balanza, "_encontrado", None), \
+             patch.object(balanza, "_raices", return_value=[disco, disco / "no existe"]):
+            disco.mkdir()
+            self.assertIn("no encontré", balanza.motivo_no_disponible())
+            crear(disco / "Windows" / habitual.name)  # carpetas del sistema: no se miran
+            crear(disco / "Escritorio" / "Cargar en LabelNet.cmd")
+            self.assertIn("no encontré", balanza.motivo_no_disponible())
+            crear(disco / "Escritorio" / habitual.name, b"antiguo")
+            self.assertIn("versión antigua", balanza.motivo_no_disponible())
+            hallado = crear(disco / "a" / "b" / "c" / "Cargar en LabelNet (1).exe")
+            self.assertEqual(balanza.ruta_programa(), hallado)
+            self.assertEqual(balanza.motivo_no_disponible(), "")
+            with patch.object(balanza, "_buscar_programa") as buscar:  # ya lo recuerda
+                self.assertEqual(balanza.ruta_programa(), hallado)
+                buscar.assert_not_called()
+            junto = crear(disco / "mhsync" / habitual.name)
+            self.assertEqual(balanza.ruta_programa(), junto)
+            crear(habitual)
+            self.assertEqual(balanza.ruta_programa(), habitual)
+
+    async def test_old_program_is_never_opened(self):
+        self.programa.write_text("version sin ese modo", encoding="utf-8")
+        r = await balanza.consultar([{"codigo": "00469", "precio": 1000}], True)
+        self.assertIn("versión antigua", r["mensaje"])
+        self.assertEqual(self.llamadas, [])
 
     def test_lines_written_by_the_person(self):
         self.assertEqual(balanza.leer_lineas("00469 7840\n\n 248  $10.990 \n469 7840"),

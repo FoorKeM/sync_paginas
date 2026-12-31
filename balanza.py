@@ -11,13 +11,19 @@ import re
 import secrets
 import subprocess
 import time
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
 import config as _cfg
-from app_paths import USER_DATA_DIR
+from app_paths import APP_DIR, USER_DATA_DIR
 
 PROGRAMA_POR_OMISION = r"C:\proyectos\CARTELES\cargar-labelnet\Cargar en LabelNet.exe"
+NOMBRE_PROGRAMA = re.compile(r"cargar en labelnet.*\.exe", re.IGNORECASE)
+SEGUNDOS_BUSCAR = 15
+CARPETAS_OMITIDAS = {"windows", "program files", "program files (x86)", "programdata",
+                     "appdata", "node_modules", "system volume information", "recovery"}
+_encontrado: Path | None = None
 # Opcional: {"programa": "D:\\otra\\ruta\\Cargar en LabelNet.exe"}
 CONFIG_FILE = USER_DATA_DIR / "balanza.json"
 ORDENES_DIR = USER_DATA_DIR / "ordenes_balanza"
@@ -34,14 +40,72 @@ _SIN_TOCAR = {"ocupado", "sin_pantalla", "pedido_malo", "no_disponible"}
 
 
 # ── Disponibilidad ─────────────────────────────────────────
+def _sirve(programa) -> bool:
+    try:
+        return programa is not None and programa.is_file() and _recibe_ordenes(programa)
+    except OSError:
+        return False
+
+
+def _raices():
+    """Carpeta de la persona, la compartida y los discos fijos de este PC."""
+    raices = [Path.home(), Path(os.environ.get("PUBLIC") or r"C:\Users\Public")]
+    if os.name == "nt":
+        import ctypes
+        for letra in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+            if ctypes.windll.kernel32.GetDriveTypeW(f"{letra}:\\") == 3:  # DRIVE_FIXED
+                raices.append(Path(f"{letra}:\\"))
+    return raices
+
+
+def _buscar_programa():
+    """Busca en el PC, de lo más a mano a lo más escondido. Prefiere el que recibe órdenes."""
+    limite = time.monotonic() + SEGUNDOS_BUSCAR
+    cola = deque(str(raiz) for raiz in _raices())
+    vistas, antiguo = set(), None
+    while cola and time.monotonic() < limite:
+        carpeta = cola.popleft()
+        if os.path.normcase(carpeta) in vistas:
+            continue
+        vistas.add(os.path.normcase(carpeta))
+        try:
+            with os.scandir(carpeta) as elementos:
+                for elemento in elementos:
+                    if elemento.is_dir(follow_symlinks=False):
+                        if (elemento.name.casefold() not in CARPETAS_OMITIDAS
+                                and not elemento.name.startswith(("$", "."))):
+                            cola.append(elemento.path)
+                    elif NOMBRE_PROGRAMA.fullmatch(elemento.name):
+                        programa = Path(elemento.path)
+                        if _sirve(programa):
+                            return programa
+                        antiguo = antiguo or programa
+        except OSError:
+            continue  # carpeta sin permiso o que ya no está
+    return antiguo
+
+
 def ruta_programa() -> Path:
+    """Dónde está el programa. Puede demorar si hay que buscarlo: llamar fuera del bucle."""
+    global _encontrado
     try:
         ruta = json.loads(CONFIG_FILE.read_text(encoding="utf-8-sig")).get("programa")
         if isinstance(ruta, str) and ruta.strip():
             return Path(ruta.strip())
     except (OSError, ValueError, AttributeError):
         pass
-    return Path(PROGRAMA_POR_OMISION)
+    habitual = Path(PROGRAMA_POR_OMISION)
+    for programa in (habitual, APP_DIR / habitual.name, _encontrado):
+        if _sirve(programa):
+            return programa
+    _encontrado = _buscar_programa()
+    return _encontrado or habitual
+
+
+def _recibe_ordenes(programa: Path) -> bool:
+    """Las versiones antiguas ignoran --orden y solo abrirían su ventana."""
+    contenido = programa.read_bytes()
+    return "--orden".encode("utf-16-le") in contenido or b"--orden" in contenido
 
 
 def motivo_no_disponible() -> str:
@@ -50,8 +114,16 @@ def motivo_no_disponible() -> str:
     if activa["key"] != SUCURSAL:
         return (f"Las balanzas son de {_cfg.SUCURSALES[SUCURSAL]['nombre']} y la sucursal "
                 f"activa es {activa['nombre']}. No se tocaron.")
-    if not ruta_programa().is_file():
-        return "Este PC no tiene el programa de balanzas. No se tocaron."
+    programa = ruta_programa()
+    try:
+        if not programa.is_file():
+            return (f"Busqué en este PC y no encontré «{programa.name}». Cópialo, por ejemplo, "
+                    "al Escritorio. Las balanzas no se tocaron.")
+        if not _recibe_ordenes(programa):
+            return (f"«{programa}» es una versión antigua. Reemplázalo por la nueva. "
+                    "Las balanzas no se tocaron.")
+    except OSError:
+        return f"No se pudo leer «{programa.name}». Las balanzas no se tocaron."
     return ""
 
 
@@ -114,7 +186,7 @@ def clave(fila):
 
 async def _ordenar(accion, articulos, tivendo, segundos, **extra):
     """Hace un pedido y devuelve su respuesta. Nunca lanza errores del programa."""
-    motivo = motivo_no_disponible()
+    motivo = await asyncio.to_thread(motivo_no_disponible)
     if motivo:
         return {"estado": "no_disponible", "mensaje": motivo, "articulos": []}
     identificador = f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(4)}"

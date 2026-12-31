@@ -628,7 +628,7 @@ class Bot:
     async def _balanza_libre(self, chat_id):
         motivo = ("Cambiar precios de balanza no está disponible en este bot."
                   if not self.consultar_balanza or not self.cambiar_balanza
-                  else balanza.motivo_no_disponible())
+                  else await asyncio.to_thread(balanza.motivo_no_disponible))
         if not motivo and self.trabajo and not self.trabajo.done():
             motivo = "Ya hay una tarea en curso. Espera a que termine."
         if motivo:
