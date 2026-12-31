@@ -8,13 +8,17 @@ Bitácora compartida entre Codex y Claude Code. Se lee al bajar la última versi
 - **Último release publicado:** v1.9.87 — 2026-12-31 (los otros PC se actualizan a esta)
 - **Release en borrador:** v1.9.77 (revertido el 2026-11-20; no publicar)
 
+## Nombres de sucursales
+
+**Libertador y Las Compañías son la misma sucursal** (Los Libertadores 1476). `LIBERTADOR` es solo la clave interna de `config.py`; al usuario se le dice siempre «Las Compañías». Las balanzas de Fiambrería y Carnicería son de ahí. Las otras sucursales son La Cantera 3055 y Balmaceda 599.
+
 ## En curso
 
 **Balanzas con el Excel de Tivendo y nombres en los avisos, v1.9.88 — programado, sin publicar (pedido por el usuario el 2026-12-31).**
 
 - El Excel trae el código de Tivendo (`A021742`) y la balanza usa el «Código barra interno» del listado de artículos (`00524`): antes el paso final no reconocía ninguno. `catalogo.py` guarda nombre y código corto en `%LOCALAPPDATA%\MercadohouseSync\catalogo.json` cada vez que se sincronizan artículos o packs.
 - Eso también devuelve los nombres a los avisos: desde v1.9.82 los listados bajados se borran al terminar y salía «Nombre no disponible». En un PC sin catálogo aparecen después de la primera sincronización.
-- Solo se usa el código interno de cinco números y no repetido. Un artículo que no está en el listado se avisa. Sigue igual: solo sucursal Libertador, y lo dudoso (cambio de más de 30 %, producto en las dos balanzas) queda para «Revisar balanza».
+- Solo se usa el código interno de cinco números y no repetido. Un artículo que no está en el listado se avisa. Sigue igual: solo la sucursal Las Compañías, y lo dudoso (cambio de más de 30 %, producto en las dos balanzas) queda para «Revisar balanza».
 - Probado con el Excel real del usuario y `consultar` real, sin cambiar nada. **Falta:** un ciclo real con Excel o programado que cambie un precio de balanza. Candidato: `portable/candidato_v1.9.88/MHSync.exe` (solo en el PC donde se generó).
 
 **PLU nuevos por Telegram, v1.9.87 — hecho y publicado (2026-12-31).** El usuario lo probó en el PC dedicado y dijo que funcionó bien.
