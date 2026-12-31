@@ -15,7 +15,6 @@ from sesion_sync import FuentePOS, sincronizar_fuentes
 class Articulos(FuentePOS):
     nombre = "Artículos"
     seccion = "Listado de artículos"
-    catalogo = "articulos"
     archivo_respaldo = "listado_articulos.xlsx"
     pestana_mh = "LISTA DE ARTÍCULOS"
     botones_mh = ("CARGAR LISTA DE ARTÍCULOS",)

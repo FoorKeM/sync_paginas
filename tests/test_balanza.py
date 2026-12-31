@@ -571,9 +571,6 @@ class PlusTests(BotBase):
 
 
 class CicloBalanzaTests(BalanzaBase):
-    productos = {"A019023": {"nombre": "JAMON COCIDO", "balanza": "00469"},
-                 "A014819": {"nombre": "PAPEL"}}
-
     async def _ciclo(self, confirmados, sync_ok=True, subida_ok=True, argumentos=("menu.py", "--auto", "--shutdown")):
         filas = [(c, str(p), "") for c, p in confirmados.items()]
 
@@ -594,8 +591,7 @@ class CicloBalanzaTests(BalanzaBase):
              patch.object(menu, "_recargar_credenciales_para_ejecucion"), \
              patch.object(menu.upload_precios, "ULTIMOS_PRECIOS_CONFIRMADOS", {}), \
              patch.object(menu.upload_precios, "ULTIMO_RESULTADO_PRECIOS", resumen), \
-             patch.object(menu.upload_precios, "detalles_productos_para_vista_previa",
-                          side_effect=lambda _codigos: self.productos), \
+             patch.object(menu.upload_precios, "detalles_productos_para_vista_previa", return_value={}), \
              patch.object(menu.sys, "argv", list(argumentos)), \
              patch.object(menu.telegram_bot, "guardar_estado") as estado, \
              patch.object(menu.telegram_bot, "actualizar_etapa"), \
@@ -615,29 +611,6 @@ class CicloBalanzaTests(BalanzaBase):
         self.assertEqual([a["codigo"] for a in self.pedidos()[0]["articulos"]], ["00469"])
         self.assertFalse(self.pedidos()[1]["tivendo"])
         self.assertEqual(self.revisar, [])
-
-    async def test_tivendo_code_is_translated_to_the_scale_code(self):
-        ok, mensaje = await self._ciclo({"A019023": 7990, "A014819": 990, "P000631": 5000})
-        self.assertTrue(ok)
-        self.assertIn("A019023 | JAMON COCIDO | $7.990", mensaje)
-        self.assertIn("✅ 00469 JAMON", mensaje)
-        self.assertEqual([(p["accion"], [a["codigo"] for a in p["articulos"]]) for p in self.pedidos()],
-                         [("consultar", ["00469"]), ("cambiar", ["00469"])])
-        self.assertNotIn("No pude saber", mensaje)
-
-    async def test_code_missing_in_the_catalog_is_told(self):
-        for precios in ({"A019023": 7990, "A999999": 990}, {"A999999": 990}):
-            with self.subTest(precios):
-                (self.carpeta / "pedidos.jsonl").unlink(missing_ok=True)
-                ok, mensaje = await self._ciclo(precios)
-                self.assertTrue(ok)
-                self.assertIn("No pude saber si son de balanza (no están en el listado de artículos): A999999.",
-                              mensaje)
-
-    async def test_other_branch_is_silent_when_nothing_is_from_the_scales(self):
-        self.sucursal = "CANTERA"
-        _, mensaje = await self._ciclo({"A014819": 990, "A999999": 990})
-        self.assertNotIn("alanza", mensaje)
 
     async def test_scale_problem_keeps_pc_on_without_blaming_the_upload(self):
         for caso, pendiente in (("error", True), ("incierto", False), ("sin_respuesta", False),
@@ -668,7 +641,7 @@ class CicloBalanzaTests(BalanzaBase):
         self.assertIn("No encontré los productos", mensaje)
 
     async def test_nothing_for_the_scales_is_silent(self):
-        ok, mensaje = await self._ciclo({"00999": 990, "A014819": 990})
+        ok, mensaje = await self._ciclo({"00999": 990, "A1": 990})
         self.assertTrue(ok)
         self.assertNotIn("alanza", mensaje)
 
