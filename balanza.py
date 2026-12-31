@@ -374,11 +374,15 @@ def leer_lineas(texto):
     return [{"codigo": c, "precio": p} for c, p in vistos.items()]
 
 
-def solo_codigos_de_balanza(precios):
-    """De {código: precio} deja los que podrían ser de balanza (hasta 5 números)."""
+def solo_codigos_de_balanza(precios, productos=None):
+    """De {código: precio} deja los que podrían ser de balanza (hasta 5 números).
+
+    `productos` traduce los códigos de Tivendo: «A017925» es «00248» en la balanza.
+    """
     elegidos, cortos = {}, set()
     for codigo, precio in precios.items():
         codigo = str(codigo).strip()
+        codigo = (productos or {}).get(codigo.upper(), {}).get("balanza") or codigo
         if re.fullmatch(r"\d{1,5}", codigo) and int(codigo) and 10 <= precio <= 999999:
             completo = codigo.zfill(5)
             # «469» podría ser otro producto que «00469»: se marca para que lo mire una persona.
@@ -521,6 +525,11 @@ def lineas_subidos(resumen):
         avisos = ". ".join(avisos_visibles(fila, ("distinto_tivendo",))) or "Hay que revisarlo"
         lineas.append(f"⚠️ {fila['codigo']} {fila['nombre']} ({lugar(fila)}): sin cambiar, "
                       f"{pesos(fila['precio_balanza'])} → {pesos(fila['precio_nuevo'])}. {avisos}.")
+    if resumen.get("sin_datos"):
+        lineas.append("⚠️ No pude saber si son de balanza (no están en el listado de artículos): "
+                      + ", ".join(resumen["sin_datos"][:10])
+                      + (f" y {len(resumen['sin_datos']) - 10} más" if len(resumen["sin_datos"]) > 10 else "")
+                      + ".")
     return ["Balanzas:", *lineas] if lineas else []
 
 

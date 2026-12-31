@@ -752,21 +752,37 @@ async def run_stock_negativo(permitir_correccion=True, confirmar_fn=None):
     return ok
 
 
-async def _actualizar_balanzas(articulos):
+def _articulos_de_balanza(precios):
+    """Traduce los códigos de Tivendo al de balanza. Devuelve (artículos, códigos sin datos)."""
+    precios = {str(c).strip().upper(): p for c, p in precios.items()}
+    productos = upload_precios.detalles_productos_para_vista_previa(set(precios)) if precios else {}
+    sin_datos = [c for c in precios if c not in productos and not c.isdigit() and not c.startswith("P")]
+    return balanza.solo_codigos_de_balanza(precios, productos), sin_datos
+
+
+async def _actualizar_balanzas(articulos, sin_datos=()):
     """Lleva a las balanzas los precios que Tivendo confirmó en esta corrida.
 
     Devuelve [(nombre, ok)], vacío si no había nada que hacer en las balanzas.
     """
     global _resumen_balanza
-    if not articulos:
+    if not articulos and not sin_datos:
+        return []
+    motivo = await asyncio.to_thread(balanza.motivo_no_disponible)
+    if motivo and not articulos:
         return []
     titulo("BALANZAS — Fiambrería y Carnicería")
-    motivo = await asyncio.to_thread(balanza.motivo_no_disponible)
     if motivo:  # otra sucursal o PC sin el programa: se avisa, pero no es una falla
         print(f"  ℹ️   {motivo}")
         _resumen_balanza = {"nota": motivo, "pendientes": []}
         return []
     resumen = _resumen_balanza = {}
+    if not articulos:
+        resumen.update(ok=True, hechos=[], ya_estaban=[], revisar=[], pendientes=[], mensaje="",
+                       sin_datos=list(sin_datos))
+        for linea in balanza.lineas_subidos(resumen):
+            print(f"  {linea}")
+        return []
 
     async def correr():
         try:
@@ -782,6 +798,7 @@ async def _actualizar_balanzas(articulos):
     detalles = []
 
     def detallar(terminado):
+        resumen["sin_datos"] = list(sin_datos)
         lineas = balanza.lineas_subidos(resumen)
         for linea in lineas:
             print(f"  {linea}")
@@ -807,8 +824,8 @@ async def run_completo():
     resultados = [("Upload Precios → Tivendo POS", await run_upload())]
     subio_precios = resultados[0][1]
     # La sincronización vacía esta lista: se guarda antes lo que Tivendo aceptó.
-    para_balanza = (balanza.solo_codigos_de_balanza(upload_precios.ULTIMOS_PRECIOS_CONFIRMADOS)
-                    if _tiene_upload and not _fuente_cancelada else [])
+    confirmados = (dict(upload_precios.ULTIMOS_PRECIOS_CONFIRMADOS)
+                   if _tiene_upload and not _fuente_cancelada else {})
     if _fuente_cancelada:
         print("  Actualización cancelada; se conservan los pasos completados.")
     elif subio_precios:
@@ -820,8 +837,10 @@ async def run_completo():
         if _resultados_operacion is not None:
             _resultados_operacion.append({"nombre": "Sync Precios", "ok": False,
                                           "detalle": "Omitido: Upload Precios falló"})
+    # Después de sincronizar, para usar el listado de artículos recién bajado.
+    para_balanza, sin_datos = await asyncio.to_thread(_articulos_de_balanza, confirmados)
     if not _fuente_cancelada:
-        resultados += await _actualizar_balanzas(para_balanza)
+        resultados += await _actualizar_balanzas(para_balanza, sin_datos)
     elif para_balanza:
         _resumen_balanza = {"nota": "Las balanzas no se tocaron porque se canceló antes.",
                             "pendientes": []}

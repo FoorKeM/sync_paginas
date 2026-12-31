@@ -4,11 +4,18 @@ Bitácora compartida entre Codex y Claude Code. Se lee al bajar la última versi
 
 ## Versión actual
 
-- **Código en `master`:** v1.9.87 (`version.py`), igual al último release
+- **Código en `master`:** v1.9.88 (`version.py`), sin publicar
 - **Último release publicado:** v1.9.87 — 2026-12-31 (los otros PC se actualizan a esta)
 - **Release en borrador:** v1.9.77 (revertido el 2026-11-20; no publicar)
 
 ## En curso
+
+**Balanzas con el Excel de Tivendo y nombres en los avisos, v1.9.88 — programado, sin publicar (pedido por el usuario el 2026-12-31).**
+
+- El Excel trae el código de Tivendo (`A021742`) y la balanza usa el «Código barra interno» del listado de artículos (`00524`): antes el paso final no reconocía ninguno. `catalogo.py` guarda nombre y código corto en `%LOCALAPPDATA%\MercadohouseSync\catalogo.json` cada vez que se sincronizan artículos o packs.
+- Eso también devuelve los nombres a los avisos: desde v1.9.82 los listados bajados se borran al terminar y salía «Nombre no disponible». En un PC sin catálogo aparecen después de la primera sincronización.
+- Solo se usa el código interno de cinco números y no repetido. Un artículo que no está en el listado se avisa. Sigue igual: solo sucursal Libertador, y lo dudoso (cambio de más de 30 %, producto en las dos balanzas) queda para «Revisar balanza».
+- Probado con el Excel real del usuario y `consultar` real, sin cambiar nada. **Falta:** un ciclo real con Excel o programado que cambie un precio de balanza. Candidato: `portable/candidato_v1.9.88/MHSync.exe` (solo en el PC donde se generó).
 
 **PLU nuevos por Telegram, v1.9.87 — hecho y publicado (2026-12-31).** El usuario lo probó en el PC dedicado y dijo que funcionó bien.
 
@@ -48,6 +55,7 @@ Detectados al revisar el proyecto; ninguno está decidido todavía.
 
 Lo más nuevo arriba. Una línea por cambio: fecha, versión, agente y qué cambió.
 
+- 2026-12-31 — v1.9.88 — Claude — El ciclo reconoce los productos de balanza del Excel de Tivendo y vuelven los nombres a los avisos. Sin publicar.
 - 2026-12-31 — v1.9.87 — Claude — **Publicada.** Ingresar PLU nuevos en la balanza mandando los archivos por Telegram.
 - 2026-12-31 — v1.9.86 — Claude — **Publicada.** MHSync busca solo el programa de balanzas en el PC; si es una versión antigua, se avisa y no se abre.
 - 2026-12-30 — v1.9.85 — Claude — Cambio de precios en las balanzas de Las Compañías: botón en Telegram con confirmación, y paso final del ciclo con Excel y del programado. Publicado en v1.9.86.
