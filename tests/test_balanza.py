@@ -477,6 +477,17 @@ class PlusTests(BotBase):
         await self.apretar(self.boton("Confirmar"))
         self.assertEqual(self.cargas()[0]["articulos"][0]["ocupado_por"], "JAMON")
 
+    async def test_product_already_in_the_scale_is_explained(self):
+        await self.mandar(datos=self.linea(plu="500", codigo="00469", nombre="JAMON"))
+        await self.revisar()
+        self.assertIn("ya está en el PLU 169", self.mensajes[-1]["text"])
+        self.assertIn("quedarán los dos", self.mensajes[-1]["text"])
+        await self.apretar(self.boton("Cancelar"))
+        await self.mandar(datos=self.linea(plu="169", codigo="00469", nombre="JAMON"))
+        await self.revisar()
+        self.assertIn("Ya está en ese PLU a $7.841", self.mensajes[-1]["text"])
+        self.assertNotIn("⚠️", self.mensajes[-1]["text"])
+
     async def test_later_file_cancels_the_previous_confirmation(self):
         await self.mandar()
         await self.revisar()

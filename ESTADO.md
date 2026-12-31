@@ -13,7 +13,7 @@ Bitácora compartida entre Codex y Claude Code. Se lee al bajar la última versi
 **PLU nuevos por Telegram, v1.9.87 — a medias (pedido por el usuario el 2026-12-31).** No publicar.
 
 - Botón «Ingresar PLU nuevo»: se mandan los `.txt` de la página de PLUS («fiambreria letra M1.txt»), el bot los revisa juntos, muestra PLU, nombre, precio y si reemplaza a otro, y al confirmar se cargan en la balanza. Archivos: `balanza.py`, `telegram_bot.py`, `menu.py`. Sin reintento automático.
-- Usa las órdenes `consultar_plus` y `cargar_plus`, propuestas al proyecto CARTELES. **Falta:** que `Cargar en LabelNet.exe` las tenga y queden en `ORDENES.md`; ajustar este lado si cambian; probar `consultar_plus` real; generar el `.exe`; y la primera carga real con un solo producto y el usuario mirando. Nunca usar `cargar_plus` real en pruebas.
+- Usa las órdenes `consultar_plus` y `cargar_plus`, con formato definitivo en `ORDENES.md`; este lado ya calza. **Falta:** que el `Cargar en LabelNet.exe` instalado las tenga (lo avisa el chat de CARTELES); probar `consultar_plus` real; generar el `.exe`; y la primera carga real con un solo producto y el usuario mirando. Nunca usar `cargar_plus` real en pruebas.
 
 **Precios en las balanzas, v1.9.86 — hecho y probado con un cambio real desde Telegram (2026-12-31).** Publicado el 2026-12-31 a pedido del usuario.
 

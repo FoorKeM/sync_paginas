@@ -64,14 +64,19 @@ if pedido["accion"].endswith("_plus"):
             c = linea.split("\t")
             if len(c) != 17:
                 responder("pedido_malo", mensaje=f"«{Path(ruta).name}» tiene datos que no corresponden.", salida=2)
+            propio = next((p for p in productos if p["balanza"] == partes[0] and p["codigo"] == c[5]), None)
+            mismo = propio if propio and propio["plu"] == c[0] else None
             ocupa = next((p for p in productos if p["balanza"] == partes[0] and p["plu"] == c[0]
                           and p["codigo"] != c[5]), None)
             hecha = {"codigo": c[5], "nombre": c[12], "balanza": partes[0], "plu": c[0],
                      "letra": partes[2].removesuffix(".txt"), "precio_nuevo": int(c[1]),
                      "precio_tivendo": int(c[1]), "ocupado_por": ocupa["nombre"] if ocupa else "",
-                     "precio_balanza": ocupa["precio_balanza"] if ocupa else 0, "se_puede": caso != "no_se_puede",
+                     "precio_balanza": (ocupa or mismo or {"precio_balanza": 0})["precio_balanza"], "se_puede": caso != "no_se_puede",
                      "avisos": ["El PLU está ocupado"] if ocupa else [],
                      "avisos_codigo": ["plu_ocupado"] if ocupa else []}
+            if propio and not mismo:
+                hecha["avisos"].append(f"Ese código ya está en el PLU {propio['plu']}")
+                hecha["avisos_codigo"].append("codigo_en_otro_plu")
             if pedido["accion"] == "cargar_plus":
                 hecha.update(resultado={"error": "sin_enviar", "incierto": "incierto"}.get(caso, "ok"),
                              detalle="" if caso == "listo" else "LabelNet no respondió.")

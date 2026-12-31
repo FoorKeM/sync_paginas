@@ -331,8 +331,13 @@ def lineas_plu(fila):
     if fila.get("ocupado_por"):
         lineas.append(f"⚠️ Hoy el PLU {fila['plu']} es {fila['ocupado_por']} "
                       f"({pesos(fila['precio_balanza'])}): se va a REEMPLAZAR.")
-    return lineas + [f"⚠️ {aviso}" for aviso in avisos_visibles(
+    elif fila["precio_balanza"] > 0:
+        lineas.append(f"Ya está en ese PLU a {pesos(fila['precio_balanza'])}: se actualiza.")
+    lineas += [f"⚠️ {aviso}" for aviso in avisos_visibles(
         fila, ("plu_ocupado",) if fila.get("ocupado_por") else ())]
+    if "codigo_en_otro_plu" in fila["avisos_codigo"]:
+        lineas.append("⚠️ El PLU antiguo NO se borra: quedarán los dos en la balanza.")
+    return lineas
 
 
 def linea_plu_resultado(fila):
